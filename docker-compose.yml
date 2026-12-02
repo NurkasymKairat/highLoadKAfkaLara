@@ -1,0 +1,241 @@
+name: obro-eda
+
+x-app-env: &app-env
+  APP_ENV: local
+  APP_DEBUG: "true"
+  APP_KEY: "base64:rPM74dYgvvoIvdS4X2Egxr3I7z/4nE9s/Y/Ex27LsAQ="
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: info
+  DB_CONNECTION: pgsql
+  DB_PORT: 5432
+  DB_USERNAME: obro
+  DB_PASSWORD: secret
+  CACHE_STORE: array
+  SESSION_DRIVER: array
+  QUEUE_CONNECTION: sync
+  KAFKA_BROKERS: kafka:9092
+
+services:
+  kafka:
+    image: apache/kafka:4.1.1
+    container_name: obro-kafka
+    restart: unless-stopped
+    ports:
+      - "${KAFKA_EXTERNAL_PORT:-9094}:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-9094}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  kafka-init:
+    image: apache/kafka:4.1.1
+    container_name: obro-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for topic in call.completed lead.created; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic "$$topic" --partitions 3 --replication-factor 1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe
+    restart: "no"
+
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    container_name: obro-kafka-ui
+    restart: unless-stopped
+    ports:
+      - "${KAFKA_UI_PORT:-8080}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: obro-eda
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  call-service:
+    build: ./call-service
+    container_name: obro-call-service
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_NAME: call-service
+      DB_HOST: calls_db
+      DB_DATABASE: calls_db
+      KAFKA_GROUP_ID: call-group
+    ports:
+      - "${CALL_SERVICE_PORT:-8001}:8000"
+    depends_on:
+      calls_db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  billing-service:
+    build: ./billing-service
+    container_name: obro-billing-service
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_NAME: billing-service
+      DB_HOST: billing_db
+      DB_DATABASE: billing_db
+      KAFKA_GROUP_ID: billing-group
+    ports:
+      - "${BILLING_SERVICE_PORT:-8002}:8000"
+    depends_on:
+      billing_db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  lead-service:
+    build: ./lead-service
+    container_name: obro-lead-service
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_NAME: lead-service
+      DB_HOST: leads_db
+      DB_DATABASE: leads_db
+      KAFKA_GROUP_ID: lead-group
+    ports:
+      - "${LEAD_SERVICE_PORT:-8003}:8000"
+    depends_on:
+      leads_db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  notification-service:
+    build: ./notification-service
+    container_name: obro-notification-service
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_NAME: notification-service
+      DB_HOST: notifications_db
+      DB_DATABASE: notifications_db
+      KAFKA_GROUP_ID: notification-group
+    ports:
+      - "${NOTIFICATION_SERVICE_PORT:-8004}:8000"
+    depends_on:
+      notifications_db:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  dashboard:
+    build:
+      context: ./dashboard
+      args:
+        KAFKA_UI_PORT: ${KAFKA_UI_PORT:-8080}
+    container_name: obro-dashboard
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_PORT:-3000}:80"
+    depends_on:
+      - call-service
+      - billing-service
+      - lead-service
+      - notification-service
+
+  calls_db:
+    image: postgres:17-alpine
+    container_name: obro-calls_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: calls_db
+      POSTGRES_USER: obro
+      POSTGRES_PASSWORD: secret
+    ports:
+      - "${CALLS_DB_PORT:-5433}:5432"
+    volumes:
+      - calls_db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U obro -d calls_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  billing_db:
+    image: postgres:17-alpine
+    container_name: obro-billing_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: billing_db
+      POSTGRES_USER: obro
+      POSTGRES_PASSWORD: secret
+    ports:
+      - "${BILLING_DB_PORT:-5434}:5432"
+    volumes:
+      - billing_db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U obro -d billing_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  leads_db:
+    image: postgres:17-alpine
+    container_name: obro-leads_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: leads_db
+      POSTGRES_USER: obro
+      POSTGRES_PASSWORD: secret
+    ports:
+      - "${LEADS_DB_PORT:-5435}:5432"
+    volumes:
+      - leads_db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U obro -d leads_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  notifications_db:
+    image: postgres:17-alpine
+    container_name: obro-notifications_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: notifications_db
+      POSTGRES_USER: obro
+      POSTGRES_PASSWORD: secret
+    ports:
+      - "${NOTIFICATIONS_DB_PORT:-5436}:5432"
+    volumes:
+      - notifications_db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U obro -d notifications_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  kafka-data:
+  calls_db-data:
+  billing_db-data:
+  leads_db-data:
+  notifications_db-data:
