@@ -125,6 +125,7 @@ docker compose up --build
 - `kafka-init` — создаёт топики `call.completed` и `lead.created`, по 3 партиции, и завершается;
 - `dashboard` — операционный дашборд, http://localhost:3000;
 - `kafka-ui` — http://localhost:8080;
+- `pgadmin` — http://localhost:5050, все четыре БД уже подключены (подробнее в разделе «pgAdmin»);
 - 4 PostgreSQL на портах 5433–5436 (пользователь `obro`, пароль `secret`);
 - 4 сервиса на портах 8001–8004.
 
@@ -156,6 +157,7 @@ NOTIFICATIONS_DB_PORT=15436
 KAFKA_UI_PORT=18080
 KAFKA_EXTERNAL_PORT=19094
 DASHBOARD_PORT=3000
+PGADMIN_PORT=5050
 ```
 
 Остановить всё и удалить данные: `docker compose down -v`.
@@ -225,6 +227,22 @@ http://localhost:3000 — операционная панель на Vue 3 + Typ
 cd dashboard && npm install && npm run dev   # http://localhost:5173, прокси на порты сервисов из ../.env
 ```
 
+## pgAdmin
+
+http://localhost:5050 открывается сразу, без логина: pgAdmin запущен в desktop-режиме.
+В дереве есть группа **obro-eda** с четырьмя серверами: `calls_db`, `billing_db`, `leads_db`,
+`notifications_db`. Пароль вводить не нужно, он берётся из `pgadmin/pgpass`.
+
+- `pgadmin/servers.json` — список серверов, импортируется при первом запуске;
+- `pgadmin/pgpass` — пароли для подключения. Entrypoint копирует его внутрь контейнера
+  с правами `600`, иначе libpq его игнорирует.
+
+pgAdmin нужен для демонстрации: он подключается к каждой БД отдельно и показывает,
+что у каждого сервиса свои таблицы. Сами сервисы друг к другу в БД не ходят.
+
+Если список серверов поменялся, сбросьте сохранённое состояние pgAdmin:
+`docker compose rm -sf pgadmin && docker volume rm obro-eda_pgadmin-data && docker compose up -d pgadmin`.
+
 ## Сценарий демо для защиты
 
 ```bash
@@ -252,6 +270,8 @@ docker compose up --build -d
 - **Дашборд** (http://localhost:3000): отправить звонок из формы, открыть «Путь события»
   и посмотреть, как шаги загораются по мере обработки консьюмерами. Затем нажать
   «Переотправить событие»: счётчики останутся 1 / 1 / 2.
+- **pgAdmin** (http://localhost:5050): открыть каждую БД и показать, что таблицы у сервисов
+  раздельные; после отправки звонка обновить `usage_records`, `leads`, `notifications`.
 - **Kafka UI** (http://localhost:8080): топики, сообщения, consumer groups и их lag.
 - **Независимость сервисов.** Выполните `docker compose stop billing-service` и отправьте звонок
   из дашборда. В шапке billing станет красным, остальные сервисы обработают звонок, а шаг
@@ -265,6 +285,7 @@ docker compose up --build -d
 .
 ├── docker-compose.yml
 ├── demo.sh
+├── pgadmin/                 servers.json + pgpass: преднастроенные подключения к 4 БД
 ├── dashboard/               # Vue 3 + TypeScript + Vite → nginx
 │   ├── nginx.conf           # статика + прокси /api/{service}/ и /health/{service}
 │   └── src/

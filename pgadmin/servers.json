@@ -1,0 +1,44 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "calls_db · call-service",
+      "Group": "obro-eda",
+      "Host": "calls_db",
+      "Port": 5432,
+      "MaintenanceDB": "calls_db",
+      "Username": "obro",
+      "PassFile": "/var/lib/pgadmin/pgpass",
+      "SSLMode": "disable"
+    },
+    "2": {
+      "Name": "billing_db · billing-service",
+      "Group": "obro-eda",
+      "Host": "billing_db",
+      "Port": 5432,
+      "MaintenanceDB": "billing_db",
+      "Username": "obro",
+      "PassFile": "/var/lib/pgadmin/pgpass",
+      "SSLMode": "disable"
+    },
+    "3": {
+      "Name": "leads_db · lead-service",
+      "Group": "obro-eda",
+      "Host": "leads_db",
+      "Port": 5432,
+      "MaintenanceDB": "leads_db",
+      "Username": "obro",
+      "PassFile": "/var/lib/pgadmin/pgpass",
+      "SSLMode": "disable"
+    },
+    "4": {
+      "Name": "notifications_db · notification-service",
+      "Group": "obro-eda",
+      "Host": "notifications_db",
+      "Port": 5432,
+      "MaintenanceDB": "notifications_db",
+      "Username": "obro",
+      "PassFile": "/var/lib/pgadmin/pgpass",
+      "SSLMode": "disable"
+    }
+  }
+}

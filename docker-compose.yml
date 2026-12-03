@@ -161,6 +161,33 @@ services:
       - lead-service
       - notification-service
 
+  pgadmin:
+    image: dpage/pgadmin4:9.14
+    container_name: obro-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: secret
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_SERVER_JSON_FILE: /pgadmin4/servers.json
+    entrypoint: ["/bin/sh", "-c", "cp /pgadmin4/pgpass.src /var/lib/pgadmin/pgpass && chmod 600 /var/lib/pgadmin/pgpass && exec /entrypoint.sh"]
+    ports:
+      - "${PGADMIN_PORT:-5050}:80"
+    volumes:
+      - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
+      - ./pgadmin/pgpass:/pgadmin4/pgpass.src:ro
+      - pgadmin-data:/var/lib/pgadmin
+    depends_on:
+      calls_db:
+        condition: service_healthy
+      billing_db:
+        condition: service_healthy
+      leads_db:
+        condition: service_healthy
+      notifications_db:
+        condition: service_healthy
+
   calls_db:
     image: postgres:17-alpine
     container_name: obro-calls_db
@@ -234,6 +261,7 @@ services:
       retries: 20
 
 volumes:
+  pgadmin-data:
   kafka-data:
   calls_db-data:
   billing_db-data:
