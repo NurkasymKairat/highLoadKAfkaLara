@@ -13,7 +13,7 @@ COMPOSE := docker compose
 PSQL := $(COMPOSE) exec -T postgres psql -U obro -P pager=off
 KAFKA_BIN := /opt/kafka/bin
 
-.PHONY: up down stop ps logs seed task6 topics pgadmin kafka-ui demo-race demo-race-unsafe demo-saga demo-dlq
+.PHONY: up down stop ps logs seed task6 topics pgadmin kafka-ui demo-race demo-race-unsafe demo-saga demo-dlq demo-replica demo-broker-kill demo-billing-kill demo-partitions demo-index
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -72,3 +72,23 @@ demo-saga:
 # Необрабатываемое сообщение: 3 попытки -> <topic>.dlq с причиной в заголовках
 demo-dlq:
 	@./scripts/demo-dlq.sh
+
+# Запись в primary, чтение с реплики (read/write split, sticky), лаг репликации
+demo-replica:
+	@./scripts/demo-replica.sh
+
+# Остановка брокера-лидера KRaft: новый лидер, ISR, система продолжает работать
+demo-broker-kill:
+	@./scripts/demo-broker-kill.sh
+
+# SIGKILL billing посреди потока звонков: события дочитываются, двойных списаний нет
+demo-billing-kill:
+	@./scripts/demo-billing-kill.sh
+
+# Распределение сообщений по партициям Kafka и строк по партициям таблицы calls
+demo-partitions:
+	@./scripts/demo-partitions.sh
+
+# EXPLAIN ANALYZE до и после индекса
+demo-index:
+	@./scripts/demo-index.sh

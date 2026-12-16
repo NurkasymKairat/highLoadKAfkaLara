@@ -6,6 +6,7 @@ use App\Kafka\Event;
 use App\Kafka\Outbox;
 use App\Models\Account;
 use App\Models\UsageRecord;
+use App\Support\DbNode;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -40,7 +41,8 @@ class BalanceController extends Controller
             return $account;
         });
 
-        return $this->json(['data' => $account]);
+        // После записи sticky=true направляет чтения этого запроса на primary.
+        return $this->json(['data' => $account, 'meta' => ['read_from' => DbNode::forReads()]]);
     }
 
     /**

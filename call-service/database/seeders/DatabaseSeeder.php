@@ -25,7 +25,7 @@ class DatabaseSeeder extends Seeder
             INSERT INTO calls (id, organization_id, phone, source, duration_sec, status, payment_status, started_at, created_at, updated_at)
             SELECT gen_random_uuid(),
                    ('00000000-0000-4000-8000-' || lpad(((g % ?) + 1)::text, 12, '0'))::uuid,
-                   '+7701' || lpad((g % 10000000)::text, 7, '0'),
+                   '+7701' || lpad((g % 20000)::text, 7, '0'),   -- 20 000 номеров, у каждого ~4-5 звонков
                    (ARRAY['instagram_ads', 'website', 'google_ads', '2gis'])[1 + g % 4],
                    duration_sec,
                    'completed',

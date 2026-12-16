@@ -19,6 +19,7 @@ class CallController extends Controller
 
         $calls = (clone $filtered)
             ->when($request->query('status'), fn ($q, $status) => $q->where('status', $status))
+            ->when($request->query('phone'), fn ($q, $phone) => $q->where('phone', $phone))
             ->latest()
             ->limit(min((int) $request->query('limit', 50), 200))
             ->get();

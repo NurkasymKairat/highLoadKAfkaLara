@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Account;
 use App\Models\UsageRecord;
+use App\Support\DbNode;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -30,6 +31,7 @@ class AccountController extends Controller
                 'balance_minutes' => (int) $stats->balance_minutes,
                 'used_minutes' => (int) $stats->used_minutes,
                 'welcome_minutes' => Account::WELCOME_MINUTES,
+                'read_from' => DbNode::forReads(),   // replica: GET без записи читает с реплики
             ],
         ]);
     }

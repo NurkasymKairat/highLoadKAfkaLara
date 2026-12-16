@@ -188,6 +188,7 @@ services:
       <<: *app-env
       APP_NAME: billing-service
       DB_DATABASE: billing_db
+      DB_READ_HOST: postgres-replica   # чтения — с hot standby реплики
       DB_USERNAME: billing_user
       DB_PASSWORD: billing_secret
       KAFKA_GROUP_ID: billing-group

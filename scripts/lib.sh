@@ -41,3 +41,19 @@ require_up() {
     curl -fsS "$url/up" >/dev/null || fail "$url не отвечает — запустите make up"
   done
 }
+
+# kafka_tool <контейнер-брокер> <утилита.sh> [аргументы] — CLI Kafka в облегчённой JVM
+kafka_tool() {
+  local broker="$1" tool="$2"; shift 2
+  docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m -e KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 \
+    "$broker" "$KAFKA_BIN/$tool" "$@"
+}
+
+# new_call <organization_id> <duration_sec> — POST /api/calls, печатает id звонка
+new_call() {
+  post "$CALL_URL/api/calls" "{\"organization_id\":\"$1\",\"phone\":\"+77015550100\",\"source\":\"website\",\"duration_sec\":$2}" \
+    | sed -E 's/.*"id":"([0-9a-f-]{36})".*/\1/'
+}
+
+# now_ms — текущее время в миллисекундах (в macOS date не умеет %N)
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
