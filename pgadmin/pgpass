@@ -1,4 +1,2 @@
-calls_db:5432:*:obro:secret
-billing_db:5432:*:obro:secret
-leads_db:5432:*:obro:secret
-notifications_db:5432:*:obro:secret
+postgres:5432:*:obro:secret
+postgres-replica:5432:*:obro:secret

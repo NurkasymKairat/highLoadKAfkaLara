@@ -56,7 +56,7 @@ class CreateLeadFromCall implements EventHandler
             'summary' => $lead->summary,
             'source' => $lead->source,
             'created_at' => $lead->created_at->utc()->toIso8601ZuluString(),
-        ]), $lead->call_id);
+        ]), $lead->organization_id);
 
         $lead->update(['published_at' => now()]);
     }

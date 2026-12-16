@@ -7,74 +7,150 @@ x-app-env: &app-env
   LOG_CHANNEL: stderr
   LOG_LEVEL: info
   DB_CONNECTION: pgsql
+  DB_HOST: postgres
   DB_PORT: 5432
-  DB_USERNAME: obro
-  DB_PASSWORD: secret
   CACHE_STORE: array
   SESSION_DRIVER: array
   QUEUE_CONNECTION: sync
-  KAFKA_BROKERS: kafka:9092
+  KAFKA_BROKERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
+
+x-app-healthcheck: &app-healthcheck
+  test: ["CMD", "php", "-r", "exit(@file_get_contents('http://localhost:8000/up') === false ? 1 : 0);"]
+  interval: 3s
+  timeout: 3s
+  retries: 60
+
+x-app-depends: &app-depends
+  postgres:
+    condition: service_healthy
+  kafka-init:
+    condition: service_completed_successfully
+
+# ---------- Kafka: 3 узла KRaft (каждый — broker + controller) ----------
+x-kafka: &kafka
+  image: apache/kafka:4.1.1
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+    interval: 5s
+    timeout: 10s
+    retries: 30
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_HEAP_OPTS: "-Xms384m -Xmx384m"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
 
 services:
-  kafka:
-    image: apache/kafka:4.1.1
-    container_name: obro-kafka
-    restart: unless-stopped
-    ports:
-      - "${KAFKA_EXTERNAL_PORT:-9094}:9094"
+  kafka-1:
+    <<: *kafka
+    container_name: obro-kafka-1
+    ports: ["${KAFKA_1_EXTERNAL_PORT:-19094}:9094"]
     environment:
+      <<: *kafka-env
       KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-9094}
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes:
-      - kafka-data:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
-      interval: 5s
-      timeout: 10s
-      retries: 30
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092,EXTERNAL://localhost:${KAFKA_1_EXTERNAL_PORT:-19094}
+    volumes: [kafka-1-data:/var/lib/kafka/data]
+
+  kafka-2:
+    <<: *kafka
+    container_name: obro-kafka-2
+    ports: ["${KAFKA_2_EXTERNAL_PORT:-19095}:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:${KAFKA_2_EXTERNAL_PORT:-19095}
+    volumes: [kafka-2-data:/var/lib/kafka/data]
+
+  kafka-3:
+    <<: *kafka
+    container_name: obro-kafka-3
+    ports: ["${KAFKA_3_EXTERNAL_PORT:-19096}:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:${KAFKA_3_EXTERNAL_PORT:-19096}
+    volumes: [kafka-3-data:/var/lib/kafka/data]
 
   kafka-init:
     image: apache/kafka:4.1.1
     container_name: obro-kafka-init
     depends_on:
-      kafka:
-        condition: service_healthy
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -e
-        for topic in call.completed lead.created; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
-            --topic "$$topic" --partitions 3 --replication-factor 1
-        done
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+    volumes: [./infra/kafka/create-topics.sh:/create-topics.sh:ro]
+    entrypoint: ["/bin/sh", "/create-topics.sh"]
     restart: "no"
 
   kafka-ui:
     image: kafbat/kafka-ui:latest
     container_name: obro-kafka-ui
     restart: unless-stopped
-    ports:
-      - "${KAFKA_UI_PORT:-8080}:8080"
+    ports: ["${KAFKA_UI_PORT:-8080}:8080"]
     environment:
       KAFKA_CLUSTERS_0_NAME: obro-eda
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:9092,kafka-2:9092,kafka-3:9092
     depends_on:
-      kafka:
-        condition: service_healthy
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
 
+  # ---------- PostgreSQL: один primary (4 базы) + streaming-реплика ----------
+  postgres:
+    image: postgres:17-alpine
+    container_name: obro-postgres
+    restart: unless-stopped
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10"]
+    environment:
+      POSTGRES_USER: obro          # суперпользователь только для админки и demo-скриптов
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: postgres
+    ports: ["${POSTGRES_PORT:-15432}:5432"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/primary-init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      # по TCP и в последнюю базу из init-скрипта: во время init сервер слушает только сокет
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U obro -d notifications_db -c 'SELECT 1' > /dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  postgres-replica:
+    image: postgres:17-alpine
+    container_name: obro-postgres-replica
+    restart: unless-stopped
+    user: postgres
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    environment:
+      PGPASSWORD: replicator_secret
+    ports: ["${POSTGRES_REPLICA_PORT:-15442}:5432"]
+    volumes:
+      - postgres-replica-data:/var/lib/postgresql/data
+      - ./infra/postgres/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U obro -d billing_db -c 'SELECT 1' > /dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # ---------- Сервисы ----------
   call-service:
     build: ./call-service
     container_name: obro-call-service
@@ -82,16 +158,13 @@ services:
     environment:
       <<: *app-env
       APP_NAME: call-service
-      DB_HOST: calls_db
       DB_DATABASE: calls_db
+      DB_USERNAME: calls_user
+      DB_PASSWORD: calls_secret
       KAFKA_GROUP_ID: call-group
-    ports:
-      - "${CALL_SERVICE_PORT:-8001}:8000"
-    depends_on:
-      calls_db:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
+    ports: ["${CALL_SERVICE_PORT:-8001}:8000"]
+    healthcheck: *app-healthcheck
+    depends_on: *app-depends
 
   billing-service:
     build: ./billing-service
@@ -100,16 +173,15 @@ services:
     environment:
       <<: *app-env
       APP_NAME: billing-service
-      DB_HOST: billing_db
       DB_DATABASE: billing_db
+      DB_USERNAME: billing_user
+      DB_PASSWORD: billing_secret
       KAFKA_GROUP_ID: billing-group
-    ports:
-      - "${BILLING_SERVICE_PORT:-8002}:8000"
+    ports: ["${BILLING_SERVICE_PORT:-8002}:8000"]
+    healthcheck: *app-healthcheck
     depends_on:
-      billing_db:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
+      <<: *app-depends
+      postgres-replica: { condition: service_healthy }
 
   lead-service:
     build: ./lead-service
@@ -118,16 +190,13 @@ services:
     environment:
       <<: *app-env
       APP_NAME: lead-service
-      DB_HOST: leads_db
       DB_DATABASE: leads_db
+      DB_USERNAME: leads_user
+      DB_PASSWORD: leads_secret
       KAFKA_GROUP_ID: lead-group
-    ports:
-      - "${LEAD_SERVICE_PORT:-8003}:8000"
-    depends_on:
-      leads_db:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
+    ports: ["${LEAD_SERVICE_PORT:-8003}:8000"]
+    healthcheck: *app-healthcheck
+    depends_on: *app-depends
 
   notification-service:
     build: ./notification-service
@@ -136,16 +205,13 @@ services:
     environment:
       <<: *app-env
       APP_NAME: notification-service
-      DB_HOST: notifications_db
       DB_DATABASE: notifications_db
+      DB_USERNAME: notifications_user
+      DB_PASSWORD: notifications_secret
       KAFKA_GROUP_ID: notification-group
-    ports:
-      - "${NOTIFICATION_SERVICE_PORT:-8004}:8000"
-    depends_on:
-      notifications_db:
-        condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
+    ports: ["${NOTIFICATION_SERVICE_PORT:-8004}:8000"]
+    healthcheck: *app-healthcheck
+    depends_on: *app-depends
 
   dashboard:
     build:
@@ -154,17 +220,18 @@ services:
         KAFKA_UI_PORT: ${KAFKA_UI_PORT:-8080}
     container_name: obro-dashboard
     restart: unless-stopped
-    ports:
-      - "${DASHBOARD_PORT:-3000}:80"
+    ports: ["${DASHBOARD_PORT:-3000}:80"]
     depends_on:
       - call-service
       - billing-service
       - lead-service
       - notification-service
 
+  # Не поднимается по умолчанию: docker compose --profile tools up -d pgadmin
   pgadmin:
     image: dpage/pgadmin4:9.14
     container_name: obro-pgadmin
+    profiles: ["tools"]
     restart: unless-stopped
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@example.com
@@ -173,98 +240,18 @@ services:
       PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
       PGADMIN_SERVER_JSON_FILE: /pgadmin4/servers.json
     entrypoint: ["/bin/sh", "-c", "cp /pgadmin4/pgpass.src /var/lib/pgadmin/pgpass && chmod 600 /var/lib/pgadmin/pgpass && exec /entrypoint.sh"]
-    ports:
-      - "${PGADMIN_PORT:-5050}:80"
+    ports: ["${PGADMIN_PORT:-5050}:80"]
     volumes:
       - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
       - ./pgadmin/pgpass:/pgadmin4/pgpass.src:ro
       - pgadmin-data:/var/lib/pgadmin
     depends_on:
-      calls_db:
-        condition: service_healthy
-      billing_db:
-        condition: service_healthy
-      leads_db:
-        condition: service_healthy
-      notifications_db:
-        condition: service_healthy
-
-  calls_db:
-    image: postgres:17-alpine
-    container_name: obro-calls_db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: calls_db
-      POSTGRES_USER: obro
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "${CALLS_DB_PORT:-5433}:5432"
-    volumes:
-      - calls_db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U obro -d calls_db"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  billing_db:
-    image: postgres:17-alpine
-    container_name: obro-billing_db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: billing_db
-      POSTGRES_USER: obro
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "${BILLING_DB_PORT:-5434}:5432"
-    volumes:
-      - billing_db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U obro -d billing_db"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  leads_db:
-    image: postgres:17-alpine
-    container_name: obro-leads_db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: leads_db
-      POSTGRES_USER: obro
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "${LEADS_DB_PORT:-5435}:5432"
-    volumes:
-      - leads_db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U obro -d leads_db"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
-  notifications_db:
-    image: postgres:17-alpine
-    container_name: obro-notifications_db
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: notifications_db
-      POSTGRES_USER: obro
-      POSTGRES_PASSWORD: secret
-    ports:
-      - "${NOTIFICATIONS_DB_PORT:-5436}:5432"
-    volumes:
-      - notifications_db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U obro -d notifications_db"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
+      postgres: { condition: service_healthy }
 
 volumes:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:
+  postgres-data:
+  postgres-replica-data:
   pgadmin-data:
-  kafka-data:
-  calls_db-data:
-  billing_db-data:
-  leads_db-data:
-  notifications_db-data:

@@ -21,8 +21,8 @@ step() { printf '\n%s==> %s%s\n' "$bold" "$*" "$reset"; }
 ok()   { printf '%s✔ %s%s\n' "$green" "$*" "$reset"; }
 fail() { printf '%s✘ %s%s\n' "$red" "$*" "$reset"; exit 1; }
 
-sql()    { docker compose exec -T "$1" psql -U obro -d "$1" -P pager=off -c "$2"; }
-scalar() { docker compose exec -T "$1" psql -U obro -d "$1" -tAc "$2"; }
+sql()    { docker compose exec -T postgres psql -U obro -d "$1" -P pager=off -c "$2"; }
+scalar() { docker compose exec -T postgres psql -U obro -d "$1" -tAc "$2"; }
 
 wait_for() {
   local desc="$1" cmd="$2" expected="$3" value=""
@@ -36,7 +36,7 @@ wait_for() {
 
 step "Проверяю, что сервисы отвечают"
 for url in "$CALL_URL" "$BILLING_URL" "$LEAD_URL" "$NOTIFICATION_URL"; do
-  curl -fsS "$url/up" >/dev/null || fail "$url не отвечает — запустите docker compose up --build"
+  curl -fsS "$url/up" >/dev/null || fail "$url не отвечает — запустите make up"
   ok "$url"
 done
 
@@ -111,13 +111,13 @@ step "Проверки"
   && ok "звонок без лида: 1 уведомление (только сводка)" || fail "ожидалось 1 уведомление"
 
 step "3. Повторная доставка: отправляю в call.completed ТО ЖЕ САМОЕ сообщение ещё раз"
-ORIGINAL_EVENT=$(docker compose exec -T kafka $KAFKA_BIN/kafka-console-consumer.sh \
-  --bootstrap-server kafka:9092 --topic call.completed --from-beginning --timeout-ms 5000 2>/dev/null \
+ORIGINAL_EVENT=$(docker compose exec -T kafka-1 $KAFKA_BIN/kafka-console-consumer.sh \
+  --bootstrap-server kafka-1:9092 --topic call.completed --from-beginning --timeout-ms 5000 2>/dev/null \
   | grep "\"call_id\":\"$CALL_WITH_LEAD\"" | head -1 || true)
 [ -n "$ORIGINAL_EVENT" ] || fail "не нашёл исходное событие в Kafka"
 echo "$ORIGINAL_EVENT"
-printf '%s|%s\n' "$CALL_WITH_LEAD" "$ORIGINAL_EVENT" | docker compose exec -T kafka $KAFKA_BIN/kafka-console-producer.sh \
-  --bootstrap-server kafka:9092 --topic call.completed --property parse.key=true --property 'key.separator=|' >/dev/null
+printf '%s|%s\n' "$ORG_ID" "$ORIGINAL_EVENT" | docker compose exec -T kafka-1 $KAFKA_BIN/kafka-console-producer.sh \
+  --bootstrap-server kafka-1:9092 --topic call.completed --property parse.key=true --property 'key.separator=|' >/dev/null
 ok "дубликат отправлен, жду обработки..."
 sleep 6
 
@@ -132,8 +132,8 @@ sql billing_db "SELECT balance_minutes, used_minutes, calls_count, (SELECT count
   && ok "уведомления не задвоились (их по-прежнему 3)" || fail "уведомления задвоились"
 
 step "4. Битое сообщение в call.completed: consumer-ы не падают"
-echo 'это не JSON' | docker compose exec -T kafka $KAFKA_BIN/kafka-console-producer.sh \
-  --bootstrap-server kafka:9092 --topic call.completed >/dev/null
+echo 'это не JSON' | docker compose exec -T kafka-1 $KAFKA_BIN/kafka-console-producer.sh \
+  --bootstrap-server kafka-1:9092 --topic call.completed >/dev/null
 sleep 3
 docker compose logs --since 10s billing-service lead-service notification-service 2>/dev/null | grep -i 'malformed' || true
 for url in "$BILLING_URL" "$LEAD_URL" "$NOTIFICATION_URL"; do

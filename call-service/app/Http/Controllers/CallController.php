@@ -49,6 +49,7 @@ class CallController extends Controller
             'phone' => ['required', 'string', 'max:32'],
             'source' => ['required', 'string', 'max:64'],
             'duration_sec' => ['required', 'integer', 'min:0', 'max:86400'],
+            'started_at' => ['nullable', 'date'],
             'transcript' => ['nullable', 'string'],
             'lead' => ['nullable', 'array'],
             'lead.name' => ['required_with:lead', 'string', 'max:255'],
@@ -72,6 +73,8 @@ class CallController extends Controller
                     'transcript' => $validated['transcript'] ?? null,
                     'lead' => $lead,
                     'status' => Call::STATUS_COMPLETED,
+                    // ключ партиционирования calls: если агент не прислал время начала, считаем от длительности
+                    'started_at' => $validated['started_at'] ?? now()->subSeconds($validated['duration_sec']),
                 ]);
 
                 $event = Event::make('CallCompleted', [
@@ -85,7 +88,7 @@ class CallController extends Controller
                     'completed_at' => $call->created_at->utc()->toIso8601ZuluString(),
                 ]);
 
-                $producer->publish(config('kafka.topics.call_completed'), $event, $call->id);
+                $producer->publish(config('kafka.topics.call_completed'), $event, $call->organization_id);
                 $call->update(['event' => $event->toArray()]);
 
                 return $call;
@@ -107,7 +110,7 @@ class CallController extends Controller
 
         try {
             $event = Event::fromJson(json_encode($call->event, JSON_THROW_ON_ERROR));
-            $producer->publish(config('kafka.topics.call_completed'), $event, $call->id);
+            $producer->publish(config('kafka.topics.call_completed'), $event, $call->organization_id);
         } catch (Throwable $e) {
             report($e);
 

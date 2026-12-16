@@ -14,7 +14,7 @@ class Call extends Model
     public const STATUS_LEAD_CREATED = 'lead_created';
 
     protected $fillable = [
-        'organization_id', 'phone', 'source', 'duration_sec', 'transcript', 'lead', 'status', 'lead_id', 'event',
+        'organization_id', 'phone', 'source', 'duration_sec', 'transcript', 'lead', 'status', 'lead_id', 'event', 'started_at',
     ];
 
     protected $hidden = ['event'];
@@ -25,6 +25,7 @@ class Call extends Model
             'lead' => 'array',
             'event' => 'array',
             'duration_sec' => 'integer',
+            'started_at' => 'datetime',
         ];
     }
 }
