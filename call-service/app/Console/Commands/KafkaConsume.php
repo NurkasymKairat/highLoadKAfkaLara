@@ -6,6 +6,7 @@ use App\Kafka\Event;
 use App\Kafka\EventHandler;
 use App\Kafka\Producer;
 use Illuminate\Console\Command;
+use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RdKafka\Conf;
@@ -16,9 +17,13 @@ use Throwable;
 /**
  * At-least-once: offset коммитится только после того, как сообщение обработано
  * или переложено в <topic>.dlq. Дубли отсекают обработчики (UNIQUE / переход статуса).
+ * В DLQ попадают только «плохие» сообщения. Если упала база (временная ошибка),
+ * offset не коммитится: процесс перезапускается и читает сообщение снова.
  */
 class KafkaConsume extends Command
 {
+    use DetectsLostConnections;
+
     protected $signature = 'kafka:consume';
 
     protected $description = 'Читает события из Kafka и передаёт их обработчикам сервиса';
@@ -88,6 +93,7 @@ class KafkaConsume extends Command
         $handler = app($subscriptions[$message->topic_name]);
         $attempts = (int) config('kafka.handler_attempts');
         $error = '';
+        $lastException = null;
 
         for ($attempt = 1; $attempt <= $attempts; $attempt++) {
             try {
@@ -96,6 +102,7 @@ class KafkaConsume extends Command
 
                 return;
             } catch (Throwable $e) {
+                $lastException = $e;
                 $error = get_class($e).': '.$e->getMessage();
                 logger()->error('Event handler failed', $context + ['attempt' => $attempt, 'error' => $error]);
 
@@ -103,6 +110,12 @@ class KafkaConsume extends Command
                     sleep($attempt);
                 }
             }
+        }
+
+        if ($this->causedByLostConnection($lastException)) {
+            // Сообщение не виновато — недоступна база. Без коммита: после перезапуска прочитаем его снова.
+            logger()->error('Database unavailable, message will be redelivered', $context);
+            throw $lastException;
         }
 
         logger()->error('Event moved to DLQ after retries', $context);
@@ -119,7 +132,7 @@ class KafkaConsume extends Command
         $dlqTopic = $message->topic_name.'.dlq';
 
         app(Producer::class)->send($dlqTopic, (string) $message->payload, $message->key, [
-            'dlq.error' => Str::limit($error, 1000),
+            'dlq.error' => Str::limit(Str::squish($error), 200),   // полный текст — в логах
             'dlq.attempts' => (string) $attempts,
             'dlq.consumer_group' => (string) config('kafka.group_id'),
             'dlq.original_topic' => $message->topic_name,

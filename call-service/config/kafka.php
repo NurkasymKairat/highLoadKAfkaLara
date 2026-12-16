@@ -15,5 +15,7 @@ return [
 
     'subscriptions' => [
         'lead.created' => App\Handlers\LeadCreatedHandler::class,
+        'billing.charged' => App\Handlers\MarkCallPaid::class,
+        'billing.failed' => App\Handlers\MarkCallUnpaid::class,
     ],
 ];

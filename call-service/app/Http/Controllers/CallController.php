@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Kafka\Event;
 use App\Kafka\Outbox;
+use App\Models\Agent;
 use App\Models\Call;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -55,6 +56,11 @@ class CallController extends Controller
             'lead.phone' => ['nullable', 'string', 'max:32'],
             'lead.summary' => ['nullable', 'string', 'max:2000'],
         ]);
+
+        // Компенсация саги: после billing.failed агент приостановлен и звонки не принимает.
+        if (Agent::isSuspended($validated['organization_id'])) {
+            return $this->json(['message' => 'Agent is suspended: not enough minutes, top up the balance'], 423);
+        }
 
         $lead = isset($validated['lead']) ? [
             'name' => $validated['lead']['name'],

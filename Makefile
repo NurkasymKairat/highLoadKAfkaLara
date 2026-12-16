@@ -3,6 +3,7 @@
 # make seed    — 1000 аккаунтов с балансом + звонки за 3 месяца
 # make down    — остановить и удалить ВСЕ данные (volumes): следующий make up — с нуля
 # make stop    — остановить, данные сохранить
+# make kafka-ui / make pgadmin — инструменты (profile tools), по умолчанию не поднимаются
 
 SHELL := /bin/bash
 -include .env
@@ -12,13 +13,13 @@ COMPOSE := docker compose
 PSQL := $(COMPOSE) exec -T postgres psql -U obro -P pager=off
 KAFKA_BIN := /opt/kafka/bin
 
-.PHONY: up down stop ps logs seed task6 topics pgadmin demo-race demo-race-unsafe
+.PHONY: up down stop ps logs seed task6 topics pgadmin kafka-ui demo-race demo-race-unsafe demo-saga demo-dlq
 
 up:
 	$(COMPOSE) up -d --build --wait
 	@$(COMPOSE) ps --format 'table {{.Service}}\t{{.Status}}'
 	@echo
-	@echo "Готово. Дашборд: http://localhost:$(DASHBOARD_PORT)   Kafka UI: http://localhost:$(KAFKA_UI_PORT)"
+	@echo "Готово. Дашборд: http://localhost:$(DASHBOARD_PORT)   (Kafka UI: make kafka-ui)"
 
 down:
 	$(COMPOSE) --profile tools down -v --remove-orphans
@@ -47,10 +48,14 @@ task6:
 	./demo.sh
 
 topics:
-	@$(COMPOSE) exec -T kafka-1 $(KAFKA_BIN)/kafka-topics.sh --bootstrap-server kafka-1:9092 --describe
+	@$(COMPOSE) exec -T -e KAFKA_HEAP_OPTS=-Xmx128m -e KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 kafka-1 $(KAFKA_BIN)/kafka-topics.sh --bootstrap-server kafka-1:9092 --describe
 
 pgadmin:
 	$(COMPOSE) --profile tools up -d pgadmin
+
+kafka-ui:
+	$(COMPOSE) --profile tools up -d kafka-ui
+	@echo "Kafka UI: http://localhost:$(KAFKA_UI_PORT)"
 
 # 200 параллельных списаний через POST /charges с SELECT ... FOR UPDATE — баланс сходится
 demo-race:
@@ -59,3 +64,11 @@ demo-race:
 # То же без блокировки — видно потерянное обновление
 demo-race-unsafe:
 	@./scripts/demo-race.sh unsafe
+
+# Звонок при нулевом балансе: billing.failed -> звонок unpaid, агент приостановлен, уведомление
+demo-saga:
+	@./scripts/demo-saga.sh
+
+# Необрабатываемое сообщение: 3 попытки -> <topic>.dlq с причиной в заголовках
+demo-dlq:
+	@./scripts/demo-dlq.sh

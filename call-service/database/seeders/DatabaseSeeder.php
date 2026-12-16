@@ -22,13 +22,14 @@ class DatabaseSeeder extends Seeder
         DB::statement('TRUNCATE calls');
 
         DB::statement(<<<'SQL'
-            INSERT INTO calls (id, organization_id, phone, source, duration_sec, status, started_at, created_at, updated_at)
+            INSERT INTO calls (id, organization_id, phone, source, duration_sec, status, payment_status, started_at, created_at, updated_at)
             SELECT gen_random_uuid(),
                    ('00000000-0000-4000-8000-' || lpad(((g % ?) + 1)::text, 12, '0'))::uuid,
                    '+7701' || lpad((g % 10000000)::text, 7, '0'),
                    (ARRAY['instagram_ads', 'website', 'google_ads', '2gis'])[1 + g % 4],
                    duration_sec,
                    'completed',
+                   'paid',
                    started_at,
                    started_at + make_interval(secs => duration_sec),
                    started_at + make_interval(secs => duration_sec)

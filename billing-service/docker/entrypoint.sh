@@ -1,8 +1,20 @@
 #!/bin/sh
-# Процессы контейнера:
-#   1. HTTP-сервер (php artisan serve)
-#   2. kafka:consume  — перезапускается, если упал
-#   3. outbox:relay   — только если OUTBOX_RELAY=true, перезапускается так же
+# Процессы контейнера (каждый перезапускается через 3 секунды, если упал):
+#   1. HTTP-сервер     (php artisan serve)
+#   2. kafka:consume
+#   3. outbox:relay    — только если OUTBOX_RELAY=true
+
+pids=""
+
+shutdown() {
+  echo "[$APP_NAME] shutting down..."
+  [ -n "$pids" ] && kill -TERM $pids 2>/dev/null
+  wait
+  echo "[$APP_NAME] stopped"
+  exit 0
+}
+# Обработчик ставим сразу: скрипт работает как PID 1 и без trap не реагирует на docker stop.
+trap shutdown TERM INT
 
 echo "[$APP_NAME] running migrations..."
 until php artisan migrate --force; do
@@ -10,14 +22,14 @@ until php artisan migrate --force; do
   sleep 2
 done
 
-# Запускает artisan-команду в фоне и перезапускает её через 3 секунды после падения.
+# supervise <artisan-команда> [аргументы]: запуск в фоне с перезапуском после падения.
 supervise() {
   (
     running=true
     child=""
     trap 'running=false; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT
     while $running; do
-      php artisan "$1" &
+      php artisan "$@" &
       child=$!
       wait "$child"
       while kill -0 "$child" 2>/dev/null; do wait "$child"; done
@@ -27,28 +39,18 @@ supervise() {
       fi
     done
   ) &
+  pids="$pids $!"
 }
 
 echo "[$APP_NAME] starting HTTP server on :8000"
-php artisan serve --host=0.0.0.0 --port=8000 --no-reload &
-pids="$!"
+supervise serve --host=0.0.0.0 --port=8000 --no-reload
 
 echo "[$APP_NAME] starting kafka:consume"
 supervise kafka:consume
-pids="$pids $!"
 
 if [ "$OUTBOX_RELAY" = "true" ]; then
   echo "[$APP_NAME] starting outbox:relay"
   supervise outbox:relay
-  pids="$pids $!"
 fi
 
-shutdown() {
-  echo "[$APP_NAME] shutting down..."
-  kill -TERM $pids 2>/dev/null
-}
-trap shutdown TERM INT
-
-wait   # прерывается сигналом => shutdown()
-wait   # ждём, пока дочерние процессы завершатся
-echo "[$APP_NAME] stopped"
+wait   # до сигнала; дальше работает shutdown()

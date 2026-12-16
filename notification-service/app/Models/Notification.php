@@ -13,6 +13,8 @@ class Notification extends Model
 
     public const TYPE_NEW_LEAD = 'new_lead';
 
+    public const TYPE_BILLING_FAILED = 'billing_failed';
+
     protected $fillable = [
         'dedup_key', 'type', 'organization_id', 'recipient', 'channel', 'subject',
         'message', 'payload', 'event_id', 'status', 'sent_at',

@@ -45,6 +45,13 @@ x-kafka-env: &kafka-env
   KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
   KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
   KAFKA_HEAP_OPTS: "-Xms384m -Xmx384m"
+  # Стандартные G1-опции Kafka + регион 4 МБ: при маленьком heap регион по умолчанию 1 МБ,
+  # и буферы fetch по ~1 МБ становятся humongous-объектами -> длинные паузы GC -> переизбрания контроллера.
+  KAFKA_JVM_PERFORMANCE_OPTS: "-server -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -XX:InitiatingHeapOccupancyPercent=35 -XX:G1HeapRegionSize=4m -XX:+ExplicitGCInvokesConcurrent -Djava.awt.headless=true"
+  # Таймауты кворума KRaft выше дефолтных (1000/2000 мс): на перегруженной машине пауза JVM ~1 с
+  # не должна вызывать переизбрание контроллера.
+  KAFKA_CONTROLLER_QUORUM_ELECTION_TIMEOUT_MS: 3000
+  KAFKA_CONTROLLER_QUORUM_FETCH_TIMEOUT_MS: 6000
   KAFKA_DEFAULT_REPLICATION_FACTOR: 3
   KAFKA_MIN_INSYNC_REPLICAS: 2
   KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
@@ -92,13 +99,19 @@ services:
       kafka-1: { condition: service_healthy }
       kafka-2: { condition: service_healthy }
       kafka-3: { condition: service_healthy }
+    environment:
+      # CLI-утилитам не нужен heap брокера; C1-компилятор и SerialGC ускоряют запуск JVM
+      KAFKA_HEAP_OPTS: "-Xmx128m"
+      KAFKA_JVM_PERFORMANCE_OPTS: "-XX:+UseSerialGC -XX:TieredStopAtLevel=1"
     volumes: [./infra/kafka/create-topics.sh:/create-topics.sh:ro]
     entrypoint: ["/bin/sh", "/create-topics.sh"]
     restart: "no"
 
+  # Не поднимается по умолчанию (заметно грузит CPU): make kafka-ui
   kafka-ui:
     image: kafbat/kafka-ui:latest
     container_name: obro-kafka-ui
+    profiles: ["tools"]
     restart: unless-stopped
     ports: ["${KAFKA_UI_PORT:-8080}:8080"]
     environment:

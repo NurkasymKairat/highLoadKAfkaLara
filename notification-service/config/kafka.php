@@ -16,5 +16,6 @@ return [
     'subscriptions' => [
         'call.completed' => App\Handlers\NotifyOwnerAboutCall::class,
         'lead.created' => App\Handlers\NotifyManagerAboutLead::class,
+        'billing.failed' => App\Handlers\NotifyOwnerAboutFailedCharge::class,
     ],
 ];
