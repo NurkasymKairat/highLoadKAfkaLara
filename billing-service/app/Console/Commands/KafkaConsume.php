@@ -107,6 +107,7 @@ class KafkaConsume extends Command
         $conf->set('auto.offset.reset', 'earliest');
         $conf->set('enable.auto.commit', 'false');
         $conf->set('allow.auto.create.topics', 'false');
+        $conf->set('topic.metadata.refresh.interval.ms', '10000');
 
         return $conf;
     }
