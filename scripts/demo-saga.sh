@@ -60,7 +60,20 @@ wait_for "notification-service обработал billing.failed (раз)" "hand
 [ "$(scalar notifications_db "SELECT count(*) FROM notifications WHERE organization_id='$ORG_ID' AND type='billing_failed'")" = "1" ] \
   && ok "уведомление billing_failed не задвоилось" || fail "уведомление задвоилось"
 
-step "6. Для сравнения: организация с балансом -> billing.charged -> звонок оплачен"
+step "6. Пополнение на 10 минут: billing.topped_up -> агент снова active"
+post "$BILLING_URL/api/topups" "{\"organization_id\":\"$ORG_ID\",\"minutes\":10}" >/dev/null
+ok "POST /api/topups: баланс $(scalar billing_db "SELECT balance_minutes FROM accounts WHERE organization_id='$ORG_ID'") минут"
+wait_for "call: агент организации" \
+  "scalar calls_db \"SELECT status FROM agents WHERE organization_id='$ORG_ID'\"" "active"
+RESPONSE=$(post "$CALL_URL/api/calls" "{\"organization_id\":\"$ORG_ID\",\"phone\":\"+77015550003\",\"source\":\"website\",\"duration_sec\":30}")
+CALL_AFTER=$(sed -E 's/.*"id":"([0-9a-f-]{36})".*/\1/' <<<"$RESPONSE")
+[[ "$CALL_AFTER" =~ ^[0-9a-f-]{36}$ ]] || fail "звонок не принят: $RESPONSE"
+ok "следующий звонок принят: $CALL_AFTER"
+wait_for "call: звонок после пополнения" \
+  "scalar calls_db \"SELECT payment_status FROM calls WHERE id='$CALL_AFTER'\"" "paid"
+ok "баланс: $(scalar billing_db "SELECT balance_minutes FROM accounts WHERE organization_id='$ORG_ID'") (10 − 1)"
+
+step "7. Для сравнения: организация с балансом -> billing.charged -> звонок оплачен"
 ORG_OK="$(new_uuid)"
 RESPONSE=$(post "$CALL_URL/api/calls" "{\"organization_id\":\"$ORG_OK\",\"phone\":\"+77015550002\",\"source\":\"website\",\"duration_sec\":125}")
 CALL_OK=$(sed -E 's/.*"id":"([0-9a-f-]{36})".*/\1/' <<<"$RESPONSE")
@@ -71,4 +84,6 @@ ok "баланс: $(scalar billing_db "SELECT balance_minutes FROM accounts WHER
 result "Баланс 0, звонок на 3 минуты -> billing.failed (через outbox) ->
   call: звонок unpaid, агент suspended, новые звонки 423;
   notification: письмо владельцу.
-Повторное billing.failed ничего не меняет. С балансом та же цепочка даёт billing.charged -> paid."
+Повторное billing.failed ничего не меняет.
+Пополнение -> billing.topped_up -> агент active, следующий звонок принят и оплачен.
+С балансом та же цепочка сразу даёт billing.charged -> paid."

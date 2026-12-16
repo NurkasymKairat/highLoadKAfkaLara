@@ -29,6 +29,23 @@ class Agent extends Model
         return static::where('organization_id', $organizationId)->where('status', self::STATUS_SUSPENDED)->exists();
     }
 
+    /**
+     * Переход suspended -> active. Возвращает true, если агент был приостановлен и теперь работает;
+     * false — агент и так активен (повторное событие ничего не меняет).
+     */
+    public static function resume(string $organizationId): bool
+    {
+        return static::where('organization_id', $organizationId)
+            ->where('status', self::STATUS_SUSPENDED)
+            ->update([
+                'status' => self::STATUS_ACTIVE,
+                'suspended_reason' => null,
+                'suspended_by_call_id' => null,
+                'suspended_at' => null,
+                'updated_at' => now(),
+            ]) > 0;
+    }
+
     public static function suspend(string $organizationId, string $reason, string $callId): void
     {
         static::upsert([[

@@ -11,6 +11,7 @@ return [
         'lead_created' => 'lead.created',
         'billing_charged' => 'billing.charged',
         'billing_failed' => 'billing.failed',
+        'billing_topped_up' => 'billing.topped_up',
     ],
 
     'subscriptions' => [

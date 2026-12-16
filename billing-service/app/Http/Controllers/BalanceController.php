@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Kafka\Event;
+use App\Kafka\Outbox;
 use App\Models\Account;
 use App\Models\UsageRecord;
 use Illuminate\Http\JsonResponse;
@@ -13,7 +15,11 @@ class BalanceController extends Controller
     /** Пауза между чтением баланса и записью: имитирует работу и делает гонку заметной. */
     private const SIMULATED_WORK_US = 20_000;
 
-    /** POST /api/topups {organization_id, minutes} — пополнение под FOR UPDATE. */
+    /**
+     * POST /api/topups {organization_id, minutes} — пополнение под FOR UPDATE.
+     * В той же транзакции в outbox пишется billing.topped_up: по нему call-service
+     * возвращает приостановленного агента в работу.
+     */
     public function topup(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -24,6 +30,12 @@ class BalanceController extends Controller
         $account = DB::transaction(function () use ($validated) {
             $account = Account::lockForOrganization($validated['organization_id']);
             $account->update(['balance_minutes' => $account->balance_minutes + $validated['minutes']]);
+
+            Outbox::add(config('kafka.topics.billing_topped_up'), Event::make('BillingToppedUp', [
+                'organization_id' => $account->organization_id,
+                'minutes_added' => $validated['minutes'],
+                'balance_minutes' => $account->balance_minutes,
+            ]), $account->organization_id);
 
             return $account;
         });

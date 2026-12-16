@@ -11,11 +11,13 @@ return [
         'lead_created' => 'lead.created',
         'billing_charged' => 'billing.charged',
         'billing_failed' => 'billing.failed',
+        'billing_topped_up' => 'billing.topped_up',
     ],
 
     'subscriptions' => [
         'lead.created' => App\Handlers\LeadCreatedHandler::class,
         'billing.charged' => App\Handlers\MarkCallPaid::class,
         'billing.failed' => App\Handlers\MarkCallUnpaid::class,
+        'billing.topped_up' => App\Handlers\ResumeAgent::class,
     ],
 ];

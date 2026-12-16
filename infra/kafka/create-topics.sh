@@ -5,7 +5,7 @@
 set -e
 
 BOOTSTRAP=kafka-1:9092
-TOPICS="call.completed lead.created billing.charged billing.failed"
+TOPICS="call.completed lead.created billing.charged billing.failed billing.topped_up"
 BIN=/opt/kafka/bin
 
 for topic in $TOPICS; do
