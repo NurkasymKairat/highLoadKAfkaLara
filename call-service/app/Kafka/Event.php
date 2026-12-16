@@ -5,13 +5,20 @@ namespace App\Kafka;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 
+/**
+ * JSON-конверт события: {schema_version, event_id, event_type, occurred_at, data}.
+ * Сообщения без schema_version (до этапа 2) читаются как версия 1.
+ */
 final class Event
 {
+    public const SCHEMA_VERSION = 1;
+
     public function __construct(
         public readonly string $eventId,
         public readonly string $eventType,
         public readonly string $occurredAt,
         public readonly array $data,
+        public readonly int $schemaVersion = self::SCHEMA_VERSION,
     ) {}
 
     public static function make(string $eventType, array $data): self
@@ -37,12 +44,19 @@ final class Event
             throw new InvalidArgumentException('Field "data" must be an object');
         }
 
-        return new self((string) $raw['event_id'], (string) $raw['event_type'], (string) $raw['occurred_at'], $raw['data']);
+        return new self(
+            (string) $raw['event_id'],
+            (string) $raw['event_type'],
+            (string) $raw['occurred_at'],
+            $raw['data'],
+            (int) ($raw['schema_version'] ?? 1),
+        );
     }
 
     public function toArray(): array
     {
         return [
+            'schema_version' => $this->schemaVersion,
             'event_id' => $this->eventId,
             'event_type' => $this->eventType,
             'occurred_at' => $this->occurredAt,

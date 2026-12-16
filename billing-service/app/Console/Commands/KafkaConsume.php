@@ -4,13 +4,19 @@ namespace App\Console\Commands;
 
 use App\Kafka\Event;
 use App\Kafka\EventHandler;
+use App\Kafka\Producer;
 use Illuminate\Console\Command;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RdKafka\Conf;
 use RdKafka\KafkaConsumer;
 use RdKafka\Message;
 use Throwable;
 
+/**
+ * At-least-once: offset коммитится только после того, как сообщение обработано
+ * или переложено в <topic>.dlq. Дубли отсекают обработчики (UNIQUE / переход статуса).
+ */
 class KafkaConsume extends Command
 {
     protected $signature = 'kafka:consume';
@@ -70,8 +76,10 @@ class KafkaConsume extends Command
         try {
             $event = Event::fromJson((string) $message->payload);
         } catch (InvalidArgumentException $e) {
+            // Повторять разбор бессмысленно: сразу в DLQ.
             logger()->warning('Skipping malformed message', $context + ['reason' => $e->getMessage()]);
-            $this->warn("[{$message->topic_name}] malformed message skipped: {$e->getMessage()}");
+            $this->warn("[{$message->topic_name}] malformed message: {$e->getMessage()}");
+            $this->sendToDlq($message, 'malformed: '.$e->getMessage(), 0);
 
             return;
         }
@@ -79,6 +87,7 @@ class KafkaConsume extends Command
         $context += ['event_id' => $event->eventId, 'event_type' => $event->eventType];
         $handler = app($subscriptions[$message->topic_name]);
         $attempts = (int) config('kafka.handler_attempts');
+        $error = '';
 
         for ($attempt = 1; $attempt <= $attempts; $attempt++) {
             try {
@@ -87,7 +96,8 @@ class KafkaConsume extends Command
 
                 return;
             } catch (Throwable $e) {
-                logger()->error('Event handler failed', $context + ['attempt' => $attempt, 'error' => $e->getMessage()]);
+                $error = get_class($e).': '.$e->getMessage();
+                logger()->error('Event handler failed', $context + ['attempt' => $attempt, 'error' => $error]);
 
                 if ($attempt < $attempts) {
                     sleep($attempt);
@@ -95,7 +105,30 @@ class KafkaConsume extends Command
             }
         }
 
-        logger()->error('Event dropped after retries', $context);
+        logger()->error('Event moved to DLQ after retries', $context);
+        $this->sendToDlq($message, $error, $attempts);
+    }
+
+    /**
+     * Исходные байты и ключ без изменений, причина — в заголовках.
+     * Если DLQ недоступна, исключение пробрасывается: offset не коммитится,
+     * процесс перезапускается и сообщение будет прочитано снова.
+     */
+    private function sendToDlq(Message $message, string $error, int $attempts): void
+    {
+        $dlqTopic = $message->topic_name.'.dlq';
+
+        app(Producer::class)->send($dlqTopic, (string) $message->payload, $message->key, [
+            'dlq.error' => Str::limit($error, 1000),
+            'dlq.attempts' => (string) $attempts,
+            'dlq.consumer_group' => (string) config('kafka.group_id'),
+            'dlq.original_topic' => $message->topic_name,
+            'dlq.original_partition' => (string) $message->partition,
+            'dlq.original_offset' => (string) $message->offset,
+            'dlq.failed_at' => now()->utc()->toIso8601ZuluString(),
+        ]);
+
+        $this->warn("[{$message->topic_name}] offset {$message->offset} moved to {$dlqTopic}: {$error}");
     }
 
     private function conf(): Conf

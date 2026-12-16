@@ -12,7 +12,7 @@ COMPOSE := docker compose
 PSQL := $(COMPOSE) exec -T postgres psql -U obro -P pager=off
 KAFKA_BIN := /opt/kafka/bin
 
-.PHONY: up down stop ps logs seed task6 topics pgadmin
+.PHONY: up down stop ps logs seed task6 topics pgadmin demo-race demo-race-unsafe
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -51,3 +51,11 @@ topics:
 
 pgadmin:
 	$(COMPOSE) --profile tools up -d pgadmin
+
+# 200 параллельных списаний через POST /charges с SELECT ... FOR UPDATE — баланс сходится
+demo-race:
+	@./scripts/demo-race.sh safe
+
+# То же без блокировки — видно потерянное обновление
+demo-race-unsafe:
+	@./scripts/demo-race.sh unsafe

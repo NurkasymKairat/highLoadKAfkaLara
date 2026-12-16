@@ -7,6 +7,11 @@ use RdKafka\Message;
 use RdKafka\Producer as RdKafkaProducer;
 use RuntimeException;
 
+/**
+ * Синхронный продюсер: после отправки ждёт подтверждения (flush).
+ * acks=all + enable.idempotence=true: сообщение подтверждено, когда его записали
+ * все in-sync реплики (минимум min.insync.replicas=2), и ретраи не создают дублей в партиции.
+ */
 class Producer
 {
     private ?RdKafkaProducer $producer = null;
@@ -15,10 +20,23 @@ class Producer
 
     public function publish(string $topic, Event $event, ?string $key = null): void
     {
+        $this->send($topic, $event->toJson(), $key);
+
+        logger()->info('Event published', [
+            'topic' => $topic,
+            'event_type' => $event->eventType,
+            'event_id' => $event->eventId,
+            'key' => $key,
+        ]);
+    }
+
+    /** Отправка готовых байтов (используют outbox:relay и DLQ). */
+    public function send(string $topic, string $payload, ?string $key = null, array $headers = []): void
+    {
         $producer = $this->producer();
         $this->deliveryError = null;
 
-        $producer->newTopic($topic)->produce(RD_KAFKA_PARTITION_UA, 0, $event->toJson(), $key);
+        $producer->newTopic($topic)->producev(RD_KAFKA_PARTITION_UA, 0, $payload, $key, $headers ?: null);
         $producer->poll(0);
 
         $result = $producer->flush((int) config('kafka.flush_timeout_ms'));
@@ -30,13 +48,6 @@ class Producer
         if ($this->deliveryError !== null) {
             throw new RuntimeException("Kafka delivery failed for topic {$topic}: {$this->deliveryError}");
         }
-
-        logger()->info('Event published', [
-            'topic' => $topic,
-            'event_type' => $event->eventType,
-            'event_id' => $event->eventId,
-            'key' => $key,
-        ]);
     }
 
     private function producer(): RdKafkaProducer

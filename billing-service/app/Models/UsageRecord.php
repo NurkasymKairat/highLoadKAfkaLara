@@ -9,9 +9,13 @@ class UsageRecord extends Model
 {
     use HasUuids;
 
+    public const STATUS_CHARGED = 'charged';
+
+    public const STATUS_FAILED = 'failed';
+
     protected $fillable = [
         'account_id', 'organization_id', 'call_id', 'event_id', 'duration_sec',
-        'minutes_charged', 'balance_before', 'balance_after',
+        'minutes_charged', 'balance_before', 'balance_after', 'status',
     ];
 
     protected function casts(): array

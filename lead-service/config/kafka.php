@@ -9,6 +9,8 @@ return [
     'topics' => [
         'call_completed' => 'call.completed',
         'lead_created' => 'lead.created',
+        'billing_charged' => 'billing.charged',
+        'billing_failed' => 'billing.failed',
     ],
 
     'subscriptions' => [

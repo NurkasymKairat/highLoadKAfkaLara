@@ -162,6 +162,7 @@ services:
       DB_USERNAME: calls_user
       DB_PASSWORD: calls_secret
       KAFKA_GROUP_ID: call-group
+      OUTBOX_RELAY: "true"
     ports: ["${CALL_SERVICE_PORT:-8001}:8000"]
     healthcheck: *app-healthcheck
     depends_on: *app-depends
@@ -177,6 +178,8 @@ services:
       DB_USERNAME: billing_user
       DB_PASSWORD: billing_secret
       KAFKA_GROUP_ID: billing-group
+      OUTBOX_RELAY: "true"
+      PHP_CLI_SERVER_WORKERS: 8   # несколько воркеров HTTP, иначе параллельные запросы идут по одному
     ports: ["${BILLING_SERVICE_PORT:-8002}:8000"]
     healthcheck: *app-healthcheck
     depends_on:

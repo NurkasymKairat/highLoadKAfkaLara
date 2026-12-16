@@ -3,12 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Kafka\Event;
-use App\Kafka\Producer;
+use App\Kafka\Outbox;
 use App\Models\Call;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Throwable;
 
 class CallController extends Controller
 {
@@ -42,7 +41,7 @@ class CallController extends Controller
         return $this->json(['data' => $call->makeVisible('event')]);
     }
 
-    public function store(Request $request, Producer $producer): JsonResponse
+    public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'organization_id' => ['required', 'uuid'],
@@ -63,59 +62,50 @@ class CallController extends Controller
             'summary' => $validated['lead']['summary'] ?? null,
         ] : null;
 
-        try {
-            $call = DB::transaction(function () use ($validated, $lead, $producer) {
-                $call = Call::create([
-                    'organization_id' => $validated['organization_id'],
-                    'phone' => $validated['phone'],
-                    'source' => $validated['source'],
-                    'duration_sec' => $validated['duration_sec'],
-                    'transcript' => $validated['transcript'] ?? null,
-                    'lead' => $lead,
-                    'status' => Call::STATUS_COMPLETED,
-                    // ключ партиционирования calls: если агент не прислал время начала, считаем от длительности
-                    'started_at' => $validated['started_at'] ?? now()->subSeconds($validated['duration_sec']),
-                ]);
+        // Звонок и событие пишутся одной транзакцией. В Kafka событие отправит outbox:relay,
+        // поэтому приём звонка больше не зависит от доступности Kafka.
+        $call = DB::transaction(function () use ($validated, $lead) {
+            $call = Call::create([
+                'organization_id' => $validated['organization_id'],
+                'phone' => $validated['phone'],
+                'source' => $validated['source'],
+                'duration_sec' => $validated['duration_sec'],
+                'transcript' => $validated['transcript'] ?? null,
+                'lead' => $lead,
+                'status' => Call::STATUS_COMPLETED,
+                // ключ партиционирования calls: если агент не прислал время начала, считаем от длительности
+                'started_at' => $validated['started_at'] ?? now()->subSeconds($validated['duration_sec']),
+            ]);
 
-                $event = Event::make('CallCompleted', [
-                    'call_id' => $call->id,
-                    'organization_id' => $call->organization_id,
-                    'phone' => $call->phone,
-                    'source' => $call->source,
-                    'duration_sec' => $call->duration_sec,
-                    'transcript' => $call->transcript,
-                    'lead' => $lead,
-                    'completed_at' => $call->created_at->utc()->toIso8601ZuluString(),
-                ]);
+            $event = Event::make('CallCompleted', [
+                'call_id' => $call->id,
+                'organization_id' => $call->organization_id,
+                'phone' => $call->phone,
+                'source' => $call->source,
+                'duration_sec' => $call->duration_sec,
+                'transcript' => $call->transcript,
+                'lead' => $lead,
+                'completed_at' => $call->created_at->utc()->toIso8601ZuluString(),
+            ]);
 
-                $producer->publish(config('kafka.topics.call_completed'), $event, $call->organization_id);
-                $call->update(['event' => $event->toArray()]);
+            $call->update(['event' => $event->toArray()]);
+            Outbox::add(config('kafka.topics.call_completed'), $event, $call->organization_id);
 
-                return $call;
-            });
-        } catch (Throwable $e) {
-            report($e);
-
-            return $this->json(['message' => 'Event bus is unavailable, call was not accepted'], 503);
-        }
+            return $call;
+        });
 
         return $this->json(['data' => $call], 201);
     }
 
-    public function republish(Call $call, Producer $producer): JsonResponse
+    /** Повторная отправка исходного события (демо идемпотентности): тоже через outbox. */
+    public function republish(Call $call): JsonResponse
     {
         if (! $call->event) {
             return $this->json(['message' => 'Original event is not stored for this call'], 409);
         }
 
-        try {
-            $event = Event::fromJson(json_encode($call->event, JSON_THROW_ON_ERROR));
-            $producer->publish(config('kafka.topics.call_completed'), $event, $call->organization_id);
-        } catch (Throwable $e) {
-            report($e);
-
-            return $this->json(['message' => 'Event bus is unavailable'], 503);
-        }
+        $event = Event::fromJson(json_encode($call->event, JSON_THROW_ON_ERROR));
+        Outbox::add(config('kafka.topics.call_completed'), $event, $call->organization_id);
 
         return $this->json(['data' => ['call_id' => $call->id, 'event_id' => $event->eventId, 'republished' => true]], 202);
     }
