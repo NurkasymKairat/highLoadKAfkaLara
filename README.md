@@ -80,6 +80,10 @@ A full run from scratch: `make down && make up && make seed && make task6 && mak
 
 ## 3. Architecture
 
+![Architecture: services, Kafka topics, databases and the replica](docs/architecture.jpg)
+
+The same flow as text:
+
 ```
  Voice agent ──POST /api/calls──▶ call-service ──(same TX)──▶ calls_db: calls + outbox
                                        │ outbox:relay
