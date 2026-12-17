@@ -8,6 +8,7 @@
     "require": {
         "php": "^8.3",
         "ext-rdkafka": "*",
+        "google/protobuf": "^4.31",
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0"
     },

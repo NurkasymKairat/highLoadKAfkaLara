@@ -13,7 +13,7 @@ COMPOSE := docker compose
 PSQL := $(COMPOSE) exec -T postgres psql -U obro -P pager=off
 KAFKA_BIN := /opt/kafka/bin
 
-.PHONY: up down stop ps logs seed task6 topics pgadmin kafka-ui demo-race demo-race-unsafe demo-saga demo-dlq demo-replica demo-broker-kill demo-billing-kill demo-partitions demo-index
+.PHONY: up down stop ps logs seed task6 topics pgadmin kafka-ui demo-race demo-race-unsafe demo-saga demo-dlq demo-replica demo-broker-kill demo-billing-kill demo-partitions demo-index demo-proto proto
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -92,3 +92,11 @@ demo-partitions:
 # EXPLAIN ANALYZE до и после индекса
 demo-index:
 	@./scripts/demo-index.sh
+
+# call.completed в Protobuf: старый консьюмер (схема v1) читает сообщение новой версии (v2)
+demo-proto:
+	@./scripts/demo-proto.sh
+
+# Перегенерировать PHP-классы из proto/*.proto (protoc в Docker), затем make up
+proto:
+	@./proto/generate.sh

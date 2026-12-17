@@ -2,6 +2,8 @@
 
 namespace App\Console\Commands;
 
+use App\Kafka\CallCompletedProto;
+use App\Kafka\Event;
 use App\Kafka\Producer;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -58,12 +60,20 @@ class RelayOutbox extends Command
                 ->get();
 
             foreach ($rows as $row) {
-                $producer->send($row->topic, $row->payload, $row->message_key);
+                $producer->send($row->topic, $this->encode($row), $row->message_key);
                 DB::table('outbox')->where('id', $row->id)->update(['published_at' => now()]);
                 $this->line("[outbox #{$row->id}] {$row->event_type} -> {$row->topic} (key {$row->message_key})");
             }
 
             return $rows->count();
         });
+    }
+
+    /** В outbox лежит JSON-конверт; call.completed уходит в Kafka в Protobuf (схема v2). */
+    private function encode(object $row): string
+    {
+        return $row->topic === config('kafka.topics.call_completed')
+            ? CallCompletedProto::encode(Event::fromJson($row->payload))
+            : $row->payload;
     }
 }

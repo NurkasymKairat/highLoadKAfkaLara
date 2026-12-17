@@ -56,6 +56,7 @@ class CallController extends Controller
             'lead.name' => ['required_with:lead', 'string', 'max:255'],
             'lead.phone' => ['nullable', 'string', 'max:32'],
             'lead.summary' => ['nullable', 'string', 'max:2000'],
+            'language' => ['nullable', 'string', 'max:8'],   // поле схемы v2 (proto/v2)
         ]);
 
         // Компенсация саги: после billing.failed агент приостановлен и звонки не принимает.
@@ -93,6 +94,7 @@ class CallController extends Controller
                 'transcript' => $call->transcript,
                 'lead' => $lead,
                 'completed_at' => $call->created_at->utc()->toIso8601ZuluString(),
+                'language' => $validated['language'] ?? null,
             ]);
 
             $call->update(['event' => $event->toArray()]);

@@ -19,7 +19,7 @@ wait_for "outbox call-service опубликован" \
   "scalar calls_db \"SELECT count(*) FROM outbox WHERE published_at IS NULL\"" "0" 60
 
 MESSAGES=$(kafka_tool kafka-1 kafka-console-consumer.sh --bootstrap-server kafka-1:9092 --topic call.completed \
-  --from-beginning --timeout-ms 15000 --property print.key=true --property print.partition=true 2>/dev/null \
+  --from-beginning --timeout-ms 15000 --property print.key=true --property print.partition=true --property print.value=false 2>/dev/null \
   | awk '{print $1, $2}' | sed 's/^Partition://')   # "<partition> <key>"
 
 echo

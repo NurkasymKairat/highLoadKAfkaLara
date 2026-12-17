@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Kafka\CallCompletedProto;
 use App\Kafka\Event;
 use App\Kafka\EventHandler;
 use App\Kafka\Producer;
@@ -79,7 +80,10 @@ class KafkaConsume extends Command
         $context = ['topic' => $message->topic_name, 'partition' => $message->partition, 'offset' => $message->offset];
 
         try {
-            $event = Event::fromJson((string) $message->payload);
+            // call.completed — Protobuf, остальные топики — JSON-конверт.
+            $event = $message->topic_name === config('kafka.topics.call_completed')
+                ? CallCompletedProto::decode((string) $message->payload)
+                : Event::fromJson((string) $message->payload);
         } catch (InvalidArgumentException $e) {
             // Повторять разбор бессмысленно: сразу в DLQ.
             logger()->warning('Skipping malformed message', $context + ['reason' => $e->getMessage()]);

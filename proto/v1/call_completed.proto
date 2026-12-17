@@ -1,0 +1,28 @@
+// call.completed, version 1. Event type is implied by the topic.
+// Field numbers are the contract: never change or reuse them.
+syntax = "proto3";
+
+package obro.events.v1;
+
+option php_namespace = "App\\Proto\\V1";
+option php_metadata_namespace = "App\\Proto\\Metadata\\V1";
+
+message Lead {
+  string name = 1;
+  optional string phone = 2;
+  optional string summary = 3;
+}
+
+message CallCompleted {
+  int32 schema_version = 1;
+  string event_id = 2;
+  string occurred_at = 3;
+  string call_id = 4;
+  string organization_id = 5;
+  string phone = 6;
+  string source = 7;
+  int32 duration_sec = 8;
+  optional string transcript = 9;
+  Lead lead = 10;            // not set = the call produced no lead
+  string completed_at = 11;
+}

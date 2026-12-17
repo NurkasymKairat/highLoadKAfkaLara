@@ -51,6 +51,8 @@ Ports can be overridden in a local `.env` file (`CALL_SERVICE_PORT`, `DASHBOARD_
 | `make demo-billing-kill` | SIGKILL billing in the middle of 30 calls: after restart every event is processed exactly once in effect |
 | `make demo-partitions` | Kafka key → partition mapping and rows per monthly partition of `calls`, partition pruning |
 | `make demo-index` | `EXPLAIN ANALYZE` before and after an index |
+| `make demo-proto` | `call.completed` in Protobuf: a v1 consumer reads a v2 message, a v2 reader reads a v1 message |
+| `make proto` | Regenerate PHP classes from `proto/*.proto` (protoc runs in Docker) |
 | `make topics` | `kafka-topics --describe` for all topics |
 
 Every script prints the steps it performs and ends with a **RESULT** block (✔ / ✘).
@@ -72,6 +74,7 @@ A full run from scratch: `make down && make up && make seed && make task6 && mak
 | 8 | **Stream processing: consumer groups, offsets, retries, DLQ** | `*/app/Console/Commands/KafkaConsume.php` (manual commit, 3 attempts, `<topic>.dlq`), `*/config/kafka.php` (subscriptions) | `make demo-dlq`, `make demo-billing-kill` (consumer lag) |
 | 9 | **Storage and indexes** — B-tree index, `EXPLAIN ANALYZE` | `call-service/database/migrations/2026_12_17_000003_add_calls_phone_index.php`, `scripts/demo-index.sh` | `make demo-index` |
 | 10 | **Encoding and schema evolution** — JSON envelope with `schema_version`; old readers accept missing fields | `*/app/Kafka/Event.php` | `make task6` |
+| 11 | **Binary encoding: Protobuf, schema evolution** — `call.completed` in Protobuf; producer writes schema v2 (new optional field `language = 12`), consumers still use v1 and keep reading | `proto/v1/call_completed.proto`, `proto/v2/call_completed.proto`, `proto/generate.sh`, `call-service/app/Kafka/CallCompletedProto.php` (encode), `*/app/Kafka/CallCompletedProto.php` (decode), `call-service/app/Console/Commands/RelayOutbox.php`, generated classes in `*/app/Proto/` | `make demo-proto` |
 
 ---
 
@@ -184,14 +187,14 @@ All topics: 3 partitions, RF 3, `min.insync.replicas=2`, **message key = `organi
 
 | Topic | Producer | Consumers | Event |
 |---|---|---|---|
-| `call.completed` | call-service (outbox) | billing, lead, notification | `CallCompleted` |
+| `call.completed` | call-service (outbox) | billing, lead, notification | `CallCompleted` — **Protobuf** |
 | `lead.created` | lead-service | call, notification | `LeadCreated` |
 | `billing.charged` | billing-service (outbox) | call | `BillingCharged` |
 | `billing.failed` | billing-service (outbox) | call, notification | `BillingFailed` |
 | `billing.topped_up` | billing-service (outbox) | call | `BillingToppedUp` |
 | `<topic>.dlq` (×5) | any consumer | — (inspection) | original bytes + `dlq.*` headers |
 
-Every event is a JSON envelope:
+`call.completed` is Protobuf (see below). Every other event is a JSON envelope:
 
 ```json
 {
@@ -212,6 +215,36 @@ A message without `schema_version` is read as version 1.
 | `BillingCharged` | `call_id`, `organization_id`, `minutes_charged`, `balance_minutes` |
 | `BillingFailed` | `call_id`, `organization_id`, `reason` (`insufficient_balance`), `minutes_required`, `balance_minutes` |
 | `BillingToppedUp` | `organization_id`, `minutes_added`, `balance_minutes` |
+
+### call.completed in Protobuf
+
+```proto
+message CallCompleted {            // proto/v2/call_completed.proto (package obro.events.v2)
+  int32 schema_version = 1;        // 2 for messages written with this schema
+  string event_id = 2;
+  string occurred_at = 3;
+  string call_id = 4;
+  string organization_id = 5;
+  string phone = 6;
+  string source = 7;
+  int32 duration_sec = 8;
+  optional string transcript = 9;
+  Lead lead = 10;                  // not set = no lead; Lead { name = 1; optional phone = 2; optional summary = 3; }
+  string completed_at = 11;
+  optional string language = 12;   // added in v2
+}
+```
+
+- The outbox row keeps the readable JSON envelope. `outbox:relay` encodes it with the v2 classes
+  right before sending to Kafka.
+- billing, lead and notification are built with the **v1** classes only. Protobuf skips the
+  unknown field 12, so they read v2 messages without any change. A v2 reader that gets a v1
+  message sees `hasLanguage() == false`.
+- Rules for the next version: add new fields only as optional with a new number, and never
+  change or reuse an existing number.
+- Generated classes are committed (`*/app/Proto/`). The runtime is the composer package
+  `google/protobuf`. To regenerate, run `make proto`, which runs protoc 31 in an `alpine:3.23`
+  container.
 
 DLQ headers: `dlq.error` (reason, up to 200 chars), `dlq.attempts`, `dlq.consumer_group`,
 `dlq.original_topic`, `dlq.original_partition`, `dlq.original_offset`, `dlq.failed_at`.

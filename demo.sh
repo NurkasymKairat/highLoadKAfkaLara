@@ -111,13 +111,9 @@ step "Проверки"
   && ok "звонок без лида: 1 уведомление (только сводка)" || fail "ожидалось 1 уведомление"
 
 step "3. Повторная доставка: отправляю в call.completed ТО ЖЕ САМОЕ сообщение ещё раз"
-ORIGINAL_EVENT=$(docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m -e KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 kafka-1 $KAFKA_BIN/kafka-console-consumer.sh \
-  --bootstrap-server kafka-1:9092 --topic call.completed --from-beginning --timeout-ms 15000 2>/dev/null \
-  | grep "\"call_id\":\"$CALL_WITH_LEAD\"" | head -1 || true)
-[ -n "$ORIGINAL_EVENT" ] || fail "не нашёл исходное событие в Kafka"
-echo "$ORIGINAL_EVENT"
-printf '%s|%s\n' "$ORG_ID" "$ORIGINAL_EVENT" | docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m -e KAFKA_JVM_PERFORMANCE_OPTS=-XX:TieredStopAtLevel=1 kafka-1 $KAFKA_BIN/kafka-console-producer.sh \
-  --bootstrap-server kafka-1:9092 --topic call.completed --property parse.key=true --property 'key.separator=|' >/dev/null
+# call.completed теперь в Protobuf (бинарный), поэтому дубль шлём не через console-producer,
+# а через POST /calls/{id}/republish: то же событие (тот же event_id) ещё раз уходит через outbox.
+curl -fsS -X POST "$CALL_URL/api/calls/$CALL_WITH_LEAD/republish" -H 'Accept: application/json'; echo
 ok "дубликат отправлен, жду обработки..."
 sleep 6
 
