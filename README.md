@@ -1,310 +1,319 @@
-# obro-eda — Event-Driven Architecture на Apache Kafka
+# Obro — event-driven call processing on Kafka + PostgreSQL
 
-Учебный проект на домене **Obro Voice** — голосового AI-агента продаж. Агент обзванивает клиентов
-и передаёт итог звонка в систему. Дальше четыре независимых сервиса обмениваются событиями
-только через Kafka.
+Final project for the **Data-Intensive Applications** course.
 
-**Стек:** Laravel 13, PHP 8.3, ext-rdkafka, PostgreSQL 17, Apache Kafka 4.1 (KRaft), Vue 3 + TypeScript, Docker Compose.
+The domain is **Obro**, an AI voice agent that answers calls for a sales team. Every finished
+call is billed in minutes, may produce a sales lead, and triggers notifications. Four
+independent Laravel services do this work and talk to each other **only through Kafka**.
 
-## Архитектура
+**Stack:** Laravel 13 / PHP 8.3 (ext-rdkafka), PostgreSQL 17 (primary + streaming replica),
+Apache Kafka 4.1 in KRaft mode (3 brokers), Vue 3 dashboard, Docker Compose.
 
-```
- Голосовой агент ──POST /api/calls──▶ call-service ──▶ calls_db
-                                          │
-                                  [call.completed]
-              ┌───────────────────────────┼────────────────────────────┐
-              ▼                           ▼                            ▼
-       billing-service              lead-service              notification-service
-       списать минуты          создать лид (если есть)         сводка владельцу
-              │                           │                            ▲      │
-              ▼                           ▼                            │      ▼
-          billing_db                  leads_db                         │  notifications_db
-                                          │                            │
-                                   [lead.created] ─────────────────────┘
-                                          │                     алерт менеджеру
-                                          ▼
-                                    call-service
-                                 lead_id → звонок
+---
+
+## 1. How to run
+
+Requirements: Docker with Compose v2, about 6 GB of RAM for Docker, `make`, `curl` and `perl`
+(both ship with macOS and most Linux distributions).
+
+```bash
+make up      # build and start everything, wait until every healthcheck is green (~1.5 min)
+make seed    # 1000 accounts with balances + 90 000 calls spread over 3 months
+make down    # stop and DELETE all data (volumes) — the next `make up` starts from scratch
 ```
 
-| Сервис | Роль | Топики | Consumer group | БД | Порт |
-|---|---|---|---|---|---|
-| call-service | producer + consumer | пишет `call.completed`, читает `lead.created` | `call-group` | calls_db (5433) | 8001 |
-| billing-service | consumer | читает `call.completed` | `billing-group` | billing_db (5434) | 8002 |
-| lead-service | consumer + producer | читает `call.completed`, пишет `lead.created` | `lead-group` | leads_db (5435) | 8003 |
-| notification-service | consumer | читает `call.completed` и `lead.created` | `notification-group` | notifications_db (5436) | 8004 |
+After `make up`:
 
-Что выполнено из требований:
+| What | URL / port |
+|---|---|
+| Dashboard | http://localhost:3000 |
+| call-service API | http://localhost:8001/api |
+| billing-service API | http://localhost:8002/api |
+| lead-service API | http://localhost:8003/api |
+| notification-service API | http://localhost:8004/api |
+| PostgreSQL primary / replica | `localhost:15432` / `localhost:15442` (user `obro`, password `secret`) |
+| Kafka (external listeners) | `localhost:19094`, `localhost:19095`, `localhost:19096` |
+| Kafka UI, pgAdmin (optional) | `make kafka-ui` → :8080, `make pgadmin` → :5050 |
 
-- **4 независимых сервиса**, у каждого своё Laravel-приложение, свой Dockerfile и своя PostgreSQL.
-  Сервис не знает адреса чужой БД.
-- **Только асинхронное общение** через Kafka: HTTP-вызовов между сервисами нет.
-- **2 producer-а** (call-service, lead-service), **4 consumer-а** (call, billing, lead, notification).
-- **2 бизнес-события:** `CallCompleted` и `LeadCreated`.
+Ports can be overridden in a local `.env` file (`CALL_SERVICE_PORT`, `DASHBOARD_PORT`, …).
 
-### Бизнес-логика обработчиков
+### All commands
 
-| Сервис | Событие | Что делает |
-|---|---|---|
-| billing-service | CallCompleted | Тарифицирует звонок поминутно с округлением вверх: `ceil(duration_sec / 60)`. При первом звонке организации создаёт счёт со стартовыми 100 минутами. Списывает минуты под блокировкой строки (`SELECT … FOR UPDATE`) и пишет в `usage_records` баланс до и после списания. |
-| lead-service | CallCompleted | Если агент квалифицировал собеседника (`lead` не `null`), нормализует телефон в E.164 (`8 (701) 555-12-34` → `+77015551234`) и создаёт лид. Если телефона лида нет, берёт номер звонка. Затем публикует `LeadCreated`. Звонки без лида пропускает. |
-| call-service | LeadCreated | Проставляет звонку `lead_id` и меняет статус с `completed` на `lead_created`. |
-| notification-service | CallCompleted | Отправляет владельцу сводку звонка: номер, источник, длительность, минуты к оплате, итог и фрагмент разговора. |
-| notification-service | LeadCreated | Отправляет менеджеру алерт «Новый лид, перезвоните в течение 15 минут». Отправка имитируется записью в БД со статусом `sent`. |
+| Command | What it shows |
+|---|---|
+| `make task6` | Original Task 6 scenario: call → billing, lead, notifications; redelivery is harmless |
+| `make demo-race` | 200 parallel `POST /charges` on one account with `SELECT … FOR UPDATE`: balance is exact |
+| `make demo-race-unsafe` | Same without the lock: lost updates are visible |
+| `make demo-saga` | Call at zero balance → `billing.failed` → call unpaid, agent suspended, owner notified → top-up → agent active again |
+| `make demo-dlq` | Poison message → 3 attempts → `<topic>.dlq` with the reason in headers |
+| `make demo-replica` | Write to primary, read from replica, replication lag (WAL replay paused on purpose) |
+| `make demo-broker-kill` | Stop the KRaft leader broker: new leader is elected, ISR shrinks and recovers, calls still get paid |
+| `make demo-billing-kill` | SIGKILL billing in the middle of 30 calls: after restart every event is processed exactly once in effect |
+| `make demo-partitions` | Kafka key → partition mapping and rows per monthly partition of `calls`, partition pruning |
+| `make demo-index` | `EXPLAIN ANALYZE` before and after an index |
+| `make topics` | `kafka-topics --describe` for all topics |
 
-### Формат события
+Every script prints the steps it performs and ends with a **RESULT** block (✔ / ✘).
+A full run from scratch: `make down && make up && make seed && make task6 && make demo-race && …`.
+
+---
+
+## 2. Course topic → code → command
+
+| # | Course topic | Where in the code | Check with |
+|---|---|---|---|
+| 1 | **Replication (single leader)** — PostgreSQL streaming replica, hot standby; read/write split with `sticky` | `infra/postgres/primary-init.sh`, `infra/postgres/replica-entrypoint.sh`, `billing-service/config/database.php` (`read`/`write`/`sticky`), `billing-service/app/Support/DbNode.php` | `make demo-replica` |
+| 2 | **Replication and consensus in Kafka** — RF=3, `min.insync.replicas=2`, `acks=all`, ISR; KRaft controller quorum of 3 elects a new leader | `docker-compose.yml` (`x-kafka-env`: quorum voters, election timeouts), `infra/kafka/create-topics.sh`, `*/app/Kafka/Producer.php` | `make demo-broker-kill`, `make topics` |
+| 3 | **Partitioning** — Kafka key = `organization_id`; `calls` table `PARTITION BY RANGE (started_at)` by month, partition pruning | `*/app/Kafka/Producer.php`, `call-service/database/migrations/2026_12_16_000001_recreate_calls_as_partitioned.php` | `make demo-partitions` |
+| 4 | **Transactions and isolation** — lost update vs `SELECT … FOR UPDATE`; balance CHECK ≥ 0 | `billing-service/app/Http/Controllers/BalanceController.php` (`charge`, `topup`), `billing-service/app/Models/Account.php`, `billing-service/app/Handlers/ChargeCallMinutes.php` | `make demo-race`, `make demo-race-unsafe` |
+| 5 | **Dual write problem → transactional outbox** | `call-service/app/Http/Controllers/CallController.php` (`store`), `*/app/Kafka/Outbox.php`, `*/app/Console/Commands/RelayOutbox.php` (`FOR UPDATE SKIP LOCKED`), `*/docker/entrypoint.sh` | `make demo-billing-kill`, `make task6` |
+| 6 | **Delivery semantics and idempotency** — at-least-once + idempotent consumers on business keys (`UNIQUE`) and status transitions | `billing-service/app/Handlers/ChargeCallMinutes.php` (`usage_records.call_id`), `lead-service/app/Handlers/CreateLeadFromCall.php` (`leads.call_id`), `notification-service/app/Handlers/*` (`dedup_key`), `call-service/app/Handlers/MarkCallPaid.php` | `make task6`, `make demo-billing-kill`, `make demo-saga` (step 5) |
+| 7 | **Distributed transactions → saga with compensation** | `billing-service/app/Handlers/ChargeCallMinutes.php`, `call-service/app/Handlers/MarkCallPaid.php`, `MarkCallUnpaid.php`, `ResumeAgent.php`, `call-service/app/Models/Agent.php` | `make demo-saga` |
+| 8 | **Stream processing: consumer groups, offsets, retries, DLQ** | `*/app/Console/Commands/KafkaConsume.php` (manual commit, 3 attempts, `<topic>.dlq`), `*/config/kafka.php` (subscriptions) | `make demo-dlq`, `make demo-billing-kill` (consumer lag) |
+| 9 | **Storage and indexes** — B-tree index, `EXPLAIN ANALYZE` | `call-service/database/migrations/2026_12_17_000003_add_calls_phone_index.php`, `scripts/demo-index.sh` | `make demo-index` |
+| 10 | **Encoding and schema evolution** — JSON envelope with `schema_version`; old readers accept missing fields | `*/app/Kafka/Event.php` | `make task6` |
+
+---
+
+## 3. Architecture
+
+```
+ Voice agent ──POST /api/calls──▶ call-service ──(same TX)──▶ calls_db: calls + outbox
+                                       │ outbox:relay
+                                [call.completed]
+            ┌──────────────────────────┼───────────────────────────┐
+            ▼                          ▼                           ▼
+     billing-service             lead-service            notification-service
+  charge minutes (FOR UPDATE)   create lead if any       summary to owner
+  usage_records + outbox        leads                    notifications
+            │ outbox:relay             │                           ▲
+  [billing.charged | billing.failed]  [lead.created] ──────────────┤ alert to manager
+  [billing.topped_up]  (POST /topups)  │                           │
+            │                          ▼                           │
+            └────────────────▶ call-service ◀──────────────────────┘ (billing.failed → owner)
+                   paid / unpaid + suspend agent / resume agent / lead_id
+```
+
+| Service | Produces | Consumes (group) | Database |
+|---|---|---|---|
+| call-service | `call.completed` (outbox) | `lead.created`, `billing.charged`, `billing.failed`, `billing.topped_up` (`call-group`) | `calls_db` |
+| billing-service | `billing.charged`, `billing.failed`, `billing.topped_up` (outbox) | `call.completed` (`billing-group`) | `billing_db` (+ replica for reads) |
+| lead-service | `lead.created` | `call.completed` (`lead-group`) | `leads_db` |
+| notification-service | — | `call.completed`, `lead.created`, `billing.failed` (`notification-group`) | `notifications_db` |
+
+Each service container runs up to three supervised processes (`docker/entrypoint.sh`):
+the HTTP server, `php artisan kafka:consume`, and `php artisan outbox:relay` (call and billing).
+A crashed process is restarted; the container stops cleanly on SIGTERM.
+
+### Infrastructure
+
+- **Kafka:** 3 brokers, each is broker + KRaft controller, heap 384 MB. Every topic has
+  3 partitions, `replication.factor=3`, `min.insync.replicas=2`. Producers use `acks=all` and
+  `enable.idempotence=true`. Auto-creation of topics is off; `kafka-init` creates them.
+- **PostgreSQL:** one primary with four databases. Each service has its own login role and can
+  connect only to its own database. One streaming replica (`pg_basebackup -R`, physical
+  replication slot `replica_1`, hot standby). billing-service reads from the replica and writes
+  to the primary; with `sticky=true` a request that has written reads its own writes from the
+  primary. Reads inside a transaction always go to the primary.
+
+---
+
+## 4. Database schemas
+
+### calls_db (call-service)
+
+```
+calls            PARTITION BY RANGE (started_at), one partition per month + calls_default
+  id uuid, started_at timestamp NOT NULL         PRIMARY KEY (id, started_at)
+  organization_id uuid, phone varchar, source varchar, duration_sec int, transcript text,
+  lead jsonb, status varchar, lead_id uuid, payment_status varchar ('pending'|'paid'|'unpaid'),
+  event jsonb, created_at, updated_at
+  indexes: (organization_id), (status), (lead_id), (phone, started_at DESC)
+
+agents
+  organization_id uuid PRIMARY KEY, status varchar ('active'|'suspended'),
+  suspended_reason varchar, suspended_by_call_id uuid, suspended_at, created_at, updated_at
+
+outbox
+  id bigserial PK, topic varchar, message_key varchar, event_type varchar, payload text,
+  created_at, published_at NULL
+  partial index (id) WHERE published_at IS NULL
+```
+
+### billing_db (billing-service)
+
+```
+accounts
+  id uuid PK, organization_id uuid UNIQUE, balance_minutes int CHECK (balance_minutes >= 0),
+  used_minutes int, calls_count int, created_at, updated_at
+
+usage_records
+  id uuid PK, account_id uuid, organization_id uuid, call_id uuid UNIQUE NULL, event_id uuid,
+  duration_sec int, minutes_charged int, balance_before int, balance_after int,
+  status varchar ('charged'|'failed'), created_at, updated_at
+  (call_id is NULL for direct HTTP charges from POST /charges)
+
+outbox      same structure as in calls_db
+```
+
+### leads_db (lead-service)
+
+```
+leads
+  id uuid PK, call_id uuid UNIQUE, organization_id uuid, name varchar, phone varchar (E.164),
+  phone_raw varchar, summary text, source varchar, published_at NULL, created_at, updated_at
+  indexes: (organization_id), (phone)
+```
+
+### notifications_db (notification-service)
+
+```
+notifications
+  id uuid PK, dedup_key varchar UNIQUE, type varchar, organization_id uuid, recipient varchar,
+  channel varchar, subject varchar, message text, payload jsonb, event_id uuid, status varchar,
+  sent_at, created_at, updated_at
+  dedup_key: 'call_summary:<call_id>', 'new_lead:<lead_id>', 'billing_failed:<call_id>'
+```
+
+---
+
+## 5. Topics and event formats
+
+All topics: 3 partitions, RF 3, `min.insync.replicas=2`, **message key = `organization_id`**
+(all events of one organization land in one partition and keep their order).
+
+| Topic | Producer | Consumers | Event |
+|---|---|---|---|
+| `call.completed` | call-service (outbox) | billing, lead, notification | `CallCompleted` |
+| `lead.created` | lead-service | call, notification | `LeadCreated` |
+| `billing.charged` | billing-service (outbox) | call | `BillingCharged` |
+| `billing.failed` | billing-service (outbox) | call, notification | `BillingFailed` |
+| `billing.topped_up` | billing-service (outbox) | call | `BillingToppedUp` |
+| `<topic>.dlq` (×5) | any consumer | — (inspection) | original bytes + `dlq.*` headers |
+
+Every event is a JSON envelope:
 
 ```json
 {
-  "event_id": "d65d4414-ec15-4f90-a8e3-f01aedfac63a",
+  "schema_version": 1,
+  "event_id": "7b0c…",
   "event_type": "CallCompleted",
-  "occurred_at": "2026-12-02T18:42:11.645Z",
-  "data": {
-    "call_id": "01a23810-722f-765a-8d8c-d211c1d0dba6",
-    "organization_id": "612e156e-e907-40fb-a26c-8e12ab8cc7ee",
-    "phone": "+7 701 555 12 34",
-    "source": "instagram_ads",
-    "duration_sec": 125,
-    "transcript": "…",
-    "lead": { "name": "Айгерим Сапарова", "phone": "8 (701) 555-12-34", "summary": "…" },
-    "completed_at": "2026-12-02T18:42:11Z"
-  }
+  "occurred_at": "2026-12-17T07:15:02.123Z",
+  "data": { … }
 }
 ```
 
-`LeadCreated.data`: `lead_id, call_id, organization_id, name, phone, summary, source, created_at`.
+A message without `schema_version` is read as version 1.
 
-Ключ сообщения в Kafka — `call_id`. В каждом топике 3 партиции, и все события одного звонка
-попадают в одну партицию, поэтому их порядок сохраняется.
-
-### Надёжность
-
-**Идемпотентность.** Kafka гарантирует доставку *at-least-once*, поэтому любое событие может прийти
-повторно. Дубли отсекаются по бизнес-ключу, а не по `event_id`:
-
-| Сервис | Защита от дублей |
+| event_type | `data` fields |
 |---|---|
-| billing | `UNIQUE(usage_records.call_id)` — минуты за один звонок списываются ровно один раз |
-| lead | `UNIQUE(leads.call_id)` — один звонок даёт максимум один лид |
-| notification | `UNIQUE(notifications.dedup_key)`: `call_summary:{call_id}` / `new_lead:{lead_id}` |
-| call | Повторная привязка того же `lead_id` ничего не меняет |
+| `CallCompleted` | `call_id`, `organization_id`, `phone`, `source`, `duration_sec`, `transcript`, `lead` (object or `null`), `completed_at` |
+| `LeadCreated` | `lead_id`, `call_id`, `organization_id`, `name`, `phone`, `summary`, `source`, `created_at` |
+| `BillingCharged` | `call_id`, `organization_id`, `minutes_charged`, `balance_minutes` |
+| `BillingFailed` | `call_id`, `organization_id`, `reason` (`insufficient_balance`), `minutes_required`, `balance_minutes` |
+| `BillingToppedUp` | `organization_id`, `minutes_added`, `balance_minutes` |
 
-Сначала обработчик проверяет, есть ли уже запись. Если два одинаковых события обрабатываются
-параллельно, сработает уникальный индекс: `UniqueConstraintViolationException` перехватывается
-и считается дублем.
+DLQ headers: `dlq.error` (reason, up to 200 chars), `dlq.attempts`, `dlq.consumer_group`,
+`dlq.original_topic`, `dlq.original_partition`, `dlq.original_offset`, `dlq.failed_at`.
 
-**Упрощённый outbox в lead-service.** Колонка `leads.published_at` фиксирует, что `LeadCreated`
-опубликован. Допустим, сервис упал после сохранения лида, но до публикации. Тогда offset
-не закоммитится, при повторной доставке `CallCompleted` лид не задвоится, а событие допубликуется.
+---
 
-**Consumer.** Offset коммитится вручную, только после обработки (`enable.auto.commit=false`).
+## 6. Key flows
 
-- Битое сообщение (не JSON или без полей конверта) логируется как WARNING и пропускается,
-  чтобы не блокировать партицию.
-- Если топика ещё нет, consumer пишет WARNING и ждёт.
-- Если обработчик упал, он повторяется 3 раза с паузой, после чего пишется ERROR в лог.
-- Если процесс consumer-а всё-таки завершится, entrypoint перезапустит его через 3 секунды.
-- SIGTERM/SIGINT останавливают consumer корректно.
+**Outbox.** `POST /api/calls` inserts the call and an `outbox` row in one database transaction,
+so there is never a call without an event or an event without a call. `outbox:relay` takes
+unpublished rows with `FOR UPDATE SKIP LOCKED`, sends each with `acks=all`, and sets
+`published_at` only after Kafka confirms the write.
 
-**Producer** (`App\Kafka\Producer`) настроен с `acks=all` и `enable.idempotence=true`.
-Перед ответом клиенту он ждёт подтверждения доставки (`flush`). В call-service запись звонка
-и публикация идут в одной транзакции: если Kafka недоступна, звонок не сохраняется,
-а клиент получает `503`.
+**Billing.** For each `call.completed` billing opens one transaction:
+1. If a `usage_records` row with this `call_id` exists, the event is a duplicate and is skipped.
+2. Otherwise it locks the account row (`SELECT … FOR UPDATE`; an account with 100 welcome
+   minutes is created on the first call).
+3. If there are enough minutes, it charges them and writes `BillingCharged` to the outbox.
+   If not, it writes a `failed` usage record and `BillingFailed`. The balance never goes negative.
 
-## Запуск
+**Saga.**
+- `billing.charged` moves the call `pending → paid`.
+- `billing.failed` is the compensation: the call goes `pending → unpaid` and the organization's
+  agent is suspended (new `POST /api/calls` gets **423**). The notification service emails the owner.
+- `POST /api/topups` publishes `billing.topped_up`. If the balance is now above 0, the agent
+  goes `suspended → active`.
 
-Нужен только Docker (Compose v2).
+Every step is a conditional status transition, so a redelivered event changes nothing.
 
-```bash
-docker compose up --build
+**Consumer errors.**
+- A message that cannot be parsed goes to `<topic>.dlq` immediately.
+- A handler error is retried 3 times. After that the message goes to the DLQ and the offset is
+  committed, so the partition is not blocked.
+- A lost database connection is not a poison message. The consumer exits without committing,
+  the supervisor restarts it, and the message is redelivered.
+
+---
+
+## 7. EXPLAIN ANALYZE before and after an index (`make demo-index`)
+
+Query: the call history of one phone number for the last 3 months. The agent shows this when a
+number calls again. The table holds 90 000 rows after `make seed`.
+
+```sql
+SELECT id, started_at, duration_sec, payment_status FROM calls
+WHERE phone = '+77015550100' AND started_at >= now() - interval '3 months'
+ORDER BY started_at DESC LIMIT 20;
 ```
 
-Поднимутся:
-
-- `kafka` — брокер Kafka в режиме KRaft, без Zookeeper;
-- `kafka-init` — создаёт топики `call.completed` и `lead.created`, по 3 партиции, и завершается;
-- `dashboard` — операционный дашборд, http://localhost:3000;
-- `kafka-ui` — http://localhost:8080;
-- `pgadmin` — http://localhost:5050, все четыре БД уже подключены (подробнее в разделе «pgAdmin»);
-- 4 PostgreSQL на портах 5433–5436 (пользователь `obro`, пароль `secret`);
-- 4 сервиса на портах 8001–8004.
-
-Каждый сервис стартует так (`docker/entrypoint.sh`):
-
-1. `php artisan migrate --force`;
-2. `php artisan serve --no-reload` в фоне;
-3. `php artisan kafka:consume` с автоперезапуском, если процесс завершился.
-
-При `docker compose stop` entrypoint пересылает SIGTERM consumer-у. Тот вызывает `close()`
-и сразу выходит из consumer group, поэтому после рестарта партиции возвращаются сервису
-за пару секунд, а не после таймаута сессии.
-
-Флаг `--no-reload` обязателен: без него `artisan serve` при наличии `.env` не пробрасывает
-переменные окружения из docker-compose в дочерний процесс.
-
-**Если порты заняты**, их можно переопределить через `.env` в корне проекта.
-`demo.sh` читает тот же файл:
-
-```dotenv
-CALL_SERVICE_PORT=18001
-BILLING_SERVICE_PORT=18002
-LEAD_SERVICE_PORT=18003
-NOTIFICATION_SERVICE_PORT=18004
-CALLS_DB_PORT=15433
-BILLING_DB_PORT=15434
-LEADS_DB_PORT=15435
-NOTIFICATIONS_DB_PORT=15436
-KAFKA_UI_PORT=18080
-KAFKA_EXTERNAL_PORT=19094
-DASHBOARD_PORT=3000
-PGADMIN_PORT=5050
-```
-
-Остановить всё и удалить данные: `docker compose down -v`.
-
-## API
-
-| Метод | URL | Описание |
-|---|---|---|
-| POST | `http://localhost:8001/api/calls` | Принять итог звонка, опубликовать `CallCompleted` |
-| GET | `http://localhost:8001/api/calls` | Звонки (`?organization_id=`, `?status=`) + агрегаты в `meta` |
-| GET | `http://localhost:8001/api/calls/{id}` | Звонок вместе с опубликованным событием |
-| POST | `http://localhost:8001/api/calls/{id}/republish` | Повторно опубликовать исходный `CallCompleted` (тот же `event_id`) |
-| GET | `http://localhost:8002/api/accounts` | Счета организаций + сумма баланса и списаний в `meta` |
-| GET | `http://localhost:8002/api/usage-records` | Списания (`?organization_id=`, `?call_id=`) |
-| GET | `http://localhost:8003/api/leads` | Лиды (`?organization_id=`, `?call_id=`) |
-| GET | `http://localhost:8004/api/notifications` | Уведомления (`?organization_id=`, `?call_id=`, `?type=call_summary\|new_lead`) |
-
-Пример запроса:
-
-```bash
-curl -X POST http://localhost:8001/api/calls \
-  -H 'Content-Type: application/json' -H 'Accept: application/json' \
-  -d '{
-    "organization_id": "0b8f6a8e-3f1c-4b7e-9a51-2a7c1f2d9e10",
-    "phone": "+7 701 555 12 34",
-    "source": "instagram_ads",
-    "duration_sec": 125,
-    "transcript": "Агент: Здравствуйте, это Obro! ...",
-    "lead": {"name": "Айгерим", "phone": "8 (701) 555-12-34", "summary": "Клиника, 5 врачей"}
-  }'
-```
-
-## Дашборд
-
-http://localhost:3000 — операционная панель на Vue 3 + TypeScript (Vite). В контейнере её
-отдаёт nginx.
-
-Дашборд — внешний клиент, как браузер или мобильное приложение. Он читает публичные GET API
-сервисов, в БД не ходит, и требования к сервисам не нарушает: между собой они по-прежнему
-общаются только через Kafka. Запросы `/api/{call|billing|lead|notification}/…` nginx
-проксирует в нужный сервис, поэтому браузер работает с одним origin и CORS не нужен. Имена
-сервисов резолвятся в момент запроса: если сервис остановлен, дашборд продолжает работать
-и показывает его как недоступный.
-
-Возможности:
-
-- **Состояние сервисов** в шапке: пинг `/up` каждые 5 секунд. Live-обновление данных
-  раз в 2 секунды, есть пауза.
-- **Организации.** Переключатель с балансом каждой организации. Можно создать новую
-  организацию с названием: названия хранятся в браузере, в домене организация — это UUID.
-- **KPI:** звонки и время разговоров, лиды и конверсия, списанные минуты, баланс, уведомления.
-  Под каждой цифрой указана БД-источник.
-- **Новый звонок:** форма отправки итога разговора с пресетами «с лидом» и «без лида»
-  и подсказкой, сколько минут спишется.
-- **Путь события.** Клик по звонку показывает, как он прошёл по сервисам: call → billing →
-  lead → call (привязка лида) → notification. Для каждого шага видно время и детали
-  (списание, нормализованный телефон, получатель). Шаги обновляются в реальном времени.
-  Если сервис лежит, шаг помечается красным, событие ждёт в Kafka.
-- **Идемпотентность:** кнопка «Переотправить событие» публикует тот же `CallCompleted`,
-  а счётчики рядом показывают, что списание, лид и уведомления не задвоились.
-- **Таблицы и лента:** звонки (новые подсвечиваются), лиды, лента уведомлений, счета
-  со шкалой баланса и журнал списаний.
-
-Локальная разработка фронтенда (сервисы при этом крутятся в Docker):
-
-```bash
-cd dashboard && npm install && npm run dev   # http://localhost:5173, прокси на порты сервисов из ../.env
-```
-
-## pgAdmin
-
-http://localhost:5050 открывается сразу, без логина: pgAdmin запущен в desktop-режиме.
-В дереве есть группа **obro-eda** с четырьмя серверами: `calls_db`, `billing_db`, `leads_db`,
-`notifications_db`. Пароль вводить не нужно, он берётся из `pgadmin/pgpass`.
-
-- `pgadmin/servers.json` — список серверов, импортируется при первом запуске;
-- `pgadmin/pgpass` — пароли для подключения. Entrypoint копирует его внутрь контейнера
-  с правами `600`, иначе libpq его игнорирует.
-
-pgAdmin нужен для демонстрации: он подключается к каждой БД отдельно и показывает,
-что у каждого сервиса свои таблицы. Сами сервисы друг к другу в БД не ходят.
-
-Если список серверов поменялся, сбросьте сохранённое состояние pgAdmin:
-`docker compose rm -sf pgadmin && docker volume rm obro-eda_pgadmin-data && docker compose up -d pgadmin`.
-
-## Сценарий демо для защиты
-
-```bash
-docker compose up --build -d
-./demo.sh
-```
-
-Скрипт создаёт новую организацию и по шагам показывает данные во всех четырёх БД через `psql`
-внутри контейнеров (локальный psql не нужен):
-
-1. **Звонок с лидом** (125 сек). Ожидаемый результат:
-   - в `calls_db` звонок получает `lead_id` и статус `lead_created`;
-   - в `billing_db` списано 3 минуты (100 → 97);
-   - в `leads_db` создан лид с нормализованным телефоном;
-   - в `notifications_db` два уведомления: сводка владельцу и алерт менеджеру.
-2. **Звонок без лида** (47 сек). Списана 1 минута (97 → 96), лид не создан, уведомление одно.
-3. **Повторная доставка.** Скрипт берёт из `call.completed` исходное сообщение первого звонка
-   и отправляет его в топик ещё раз, байт в байт. В логах видно `duplicate ignored`.
-   Баланс остаётся 96, лид и уведомления не задваиваются.
-4. **Битое сообщение.** В топик отправляется строка `это не JSON`. Consumer-ы пишут
-   `malformed message skipped` и продолжают работать.
-
-Что показать дополнительно:
-
-- **Дашборд** (http://localhost:3000): отправить звонок из формы, открыть «Путь события»
-  и посмотреть, как шаги загораются по мере обработки консьюмерами. Затем нажать
-  «Переотправить событие»: счётчики останутся 1 / 1 / 2.
-- **pgAdmin** (http://localhost:5050): открыть каждую БД и показать, что таблицы у сервисов
-  раздельные; после отправки звонка обновить `usage_records`, `leads`, `notifications`.
-- **Kafka UI** (http://localhost:8080): топики, сообщения, consumer groups и их lag.
-- **Независимость сервисов.** Выполните `docker compose stop billing-service` и отправьте звонок
-  из дашборда. В шапке billing станет красным, остальные сервисы обработают звонок, а шаг
-  «Списание минут» будет ждать. После `docker compose start billing-service` сервис через
-  пару секунд дочитает пропущенное событие со своего offset-а, и шаг загорится зелёным.
-- **Логи consumer-ов:** `docker compose logs -f billing-service lead-service notification-service`.
-
-## Структура проекта
+**Before** — no index on `phone`. Each monthly partition is read in full. The "before" plan is
+taken inside `BEGIN; DROP INDEX …; ROLLBACK;`, so the database is not changed.
 
 ```
-.
-├── docker-compose.yml
-├── demo.sh
-├── pgadmin/                 servers.json + pgpass: преднастроенные подключения к 4 БД
-├── dashboard/               # Vue 3 + TypeScript + Vite → nginx
-│   ├── nginx.conf           # статика + прокси /api/{service}/ и /health/{service}
-│   └── src/
-│       ├── lib/             # API-клиент, типы, состояние, форматирование
-│       └── components/      # шапка, KPI, таблицы, путь события, форма звонка
-├── call-service/            # Laravel-приложение (у каждого сервиса одинаковое устройство)
-│   ├── Dockerfile           # php:8.3-cli + pecl rdkafka + pdo_pgsql + pcntl
-│   ├── docker/entrypoint.sh # миграции → HTTP-сервер → consumer с автоперезапуском
-│   ├── app/Kafka/           # Event (конверт), Producer, EventHandler
-│   ├── app/Console/Commands/KafkaConsume.php   # artisan kafka:consume
-│   ├── app/Handlers/        # обработчики событий (бизнес-логика)
-│   ├── config/kafka.php     # брокеры, group.id, подписки topic → handler
-│   ├── database/migrations/ # только таблицы сервиса
-│   └── routes/api.php
-├── billing-service/
-├── lead-service/
-└── notification-service/
+ Limit (actual rows=20 loops=1)
+   ->  Sort (actual rows=20 loops=1)
+         Sort Key: calls.started_at DESC
+         Sort Method: top-N heapsort  Memory: 27kB
+         ->  Append (actual rows=55 loops=1)
+               Subplans Removed: 3
+               ->  Seq Scan on calls_2026_10 calls_2 (actual rows=0 loops=1)
+                     Filter: (((phone)::text = '+77015550100'::text) AND (started_at >= (now() - '3 mons'::interval)))
+                     Rows Removed by Filter: 36260
+               ->  Seq Scan on calls_2026_11 calls_3 (actual rows=0 loops=1)
+                     Rows Removed by Filter: 35192
+               ->  Seq Scan on calls_2026_12 calls_4 (actual rows=55 loops=1)
+                     Rows Removed by Filter: 18553
+ Execution Time: 11.961 ms
 ```
 
-Дефолтные миграции Laravel (users, cache, jobs) удалены. В каждой БД есть только таблицы
-своего сервиса и `migrations`. Используются `CACHE_STORE=array`, `SESSION_DRIVER=array`,
-`QUEUE_CONNECTION=sync`.
+**After** — `CREATE INDEX calls_phone_started_at_index ON calls (phone, started_at DESC)`
+(created on the parent, so Postgres builds it in every partition):
+
+```
+ Limit (actual rows=20 loops=1)
+   ->  Sort (actual rows=20 loops=1)
+         ->  Append (actual rows=55 loops=1)
+               Subplans Removed: 3
+               ->  Bitmap Heap Scan on calls_2026_10 calls_2 (actual rows=0 loops=1)
+                     ->  Bitmap Index Scan on calls_2026_10_phone_started_at_idx (actual rows=0 loops=1)
+                           Index Cond: (((phone)::text = '+77015550100'::text) AND (started_at >= (now() - '3 mons'::interval)))
+               ->  Bitmap Heap Scan on calls_2026_11 calls_3 (actual rows=0 loops=1)
+                     ->  Bitmap Index Scan on calls_2026_11_phone_started_at_idx (actual rows=0 loops=1)
+               ->  Index Scan using calls_2026_12_phone_started_at_idx on calls_2026_12 calls_4 (actual rows=55 loops=1)
+                     Index Cond: (((phone)::text = '+77015550100'::text) AND (started_at >= (now() - '3 mons'::interval)))
+ Execution Time: 0.786 ms
+```
+
+**About 15× faster:** 90 000 rows filtered become 55 rows read through the index.
+`Subplans Removed: 3` is partition pruning: partitions outside the 3-month range are not read at
+all, with or without the index. The 14 empty future partitions are folded by the script.
+
+---
+
+## 8. Known trade-offs
+
+- **At-least-once, not exactly-once.** If the relay crashes after Kafka acknowledged a message
+  but before `published_at` was saved, the message is sent again. Consumers are idempotent on
+  business keys, so duplicates have no effect.
+- **Ordering through the outbox.** Ordering per organization holds when a single relay process
+  publishes. With several relays, `SKIP LOCKED` may publish two batches out of order. Every
+  handler is a status transition and does not depend on order.
+- **Lookups by `id` alone scan all partitions.** The partition key is `started_at`, so
+  `WHERE id = ?` cannot be pruned. Queries filter by a time range where possible.
+- **Replica reads can be stale** (seen in `make demo-replica`). Only `GET` endpoints read from
+  the replica; money movements always run in transactions on the primary.
