@@ -34,6 +34,10 @@ export const state = reactive({
   leadsTotal: 0,
   notifications: [] as Notification[],
   notificationsMeta: { total: 0, by_type: {} } as NotificationsMeta,
+
+  // Агенты, которых call-service приостановил (сага: billing.failed). Узнаём по ответу 423 на новый звонок,
+  // снимаем после пополнения баланса — call-service возобновит агента по событию billing.topped_up.
+  suspended: {} as Record<string, string>,
 })
 
 watch(() => state.organizationId, (id) => {

@@ -44,7 +44,7 @@ watch(() => state.calls, (calls) => {
       empty-text="Звонков пока нет. Нажмите «Новый звонок», чтобы отправить итог разговора агента."
     >
       <div class="table-wrap">
-        <table class="table table--clickable">
+        <table class="table table--clickable table--compact">
           <thead>
             <tr>
               <th>Время</th>
@@ -54,6 +54,7 @@ watch(() => state.calls, (calls) => {
               <th class="num">Длит.</th>
               <th>Лид</th>
               <th>Статус</th>
+              <th>Оплата</th>
             </tr>
           </thead>
           <tbody>
@@ -75,6 +76,11 @@ watch(() => state.calls, (calls) => {
                 <span v-if="call.status === 'lead_created'" class="status status--success">лид создан</span>
                 <span v-else-if="call.lead" class="status status--pending">обработка…</span>
                 <span v-else class="status">без лида</span>
+              </td>
+              <td>
+                <span v-if="call.payment_status === 'paid'" class="status status--success" title="billing.charged">paid</span>
+                <span v-else-if="call.payment_status === 'unpaid'" class="status status--danger" title="billing.failed: не хватило минут">unpaid</span>
+                <span v-else class="status status--pending" title="ждём ответ billing-service">pending</span>
               </td>
             </tr>
           </tbody>

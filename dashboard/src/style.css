@@ -544,3 +544,20 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
   .facts, .form__row { grid-template-columns: 1fr; }
   .select { min-width: 0; width: 100%; }
 }
+
+.status--danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+
+.alert {
+  display: flex; gap: 12px; align-items: flex-start; justify-content: space-between;
+  padding: 12px 14px; margin-bottom: 12px; border-radius: 10px;
+  border: 1px solid var(--danger); background: var(--danger-soft); color: var(--text);
+}
+.alert__title { font-weight: 600; color: var(--danger); }
+.alert__text { font-size: 13px; margin-top: 2px; }
+
+.topup { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.topup .input { width: 110px; }
+
+/* Таблица звонков: 8 колонок с «Оплатой» должны влезать без горизонтальной прокрутки */
+.table--compact th, .table--compact td { padding-left: 10px; padding-right: 10px; }
+.table--compact .ellipsis { max-width: 130px; }

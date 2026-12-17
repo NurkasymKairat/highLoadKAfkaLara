@@ -23,6 +23,7 @@ export interface Call {
   lead: LeadPayload | null
   status: 'completed' | 'lead_created'
   lead_id: string | null
+  payment_status: 'pending' | 'paid' | 'unpaid'
   event?: DomainEvent | null
   created_at: string
   updated_at: string
@@ -55,10 +56,11 @@ export interface UsageRecord {
   id: string
   account_id: string
   organization_id: string
-  call_id: string
-  event_id: string
+  call_id: string | null
+  event_id: string | null
   duration_sec: number
   minutes_charged: number
+  status: 'charged' | 'failed'
   balance_before: number
   balance_after: number
   created_at: string

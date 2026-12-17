@@ -85,11 +85,18 @@ const steps = computed<Step[]>(() => {
     },
     {
       service: 'billing-service',
-      title: charge.value ? `Списано ${charge.value.minutes_charged} мин` : 'Списание минут',
-      detail: charge.value
-        ? `баланс ${charge.value.balance_before} → ${charge.value.balance_after} мин`
-        : `ожидается −${billableMinutes(c.duration_sec)} мин`,
-      state: charge.value ? 'done' : waiting('billing'),
+      topic: charge.value ? (charge.value.status === 'failed' ? 'billing.failed' : 'billing.charged') : undefined,
+      title: !charge.value
+        ? 'Списание минут'
+        : charge.value.status === 'failed'
+          ? 'Отказ: не хватило минут → звонок unpaid, агент приостановлен'
+          : `Списано ${charge.value.minutes_charged} мин`,
+      detail: !charge.value
+        ? `ожидается −${billableMinutes(c.duration_sec)} мин`
+        : charge.value.status === 'failed'
+          ? `нужно ${billableMinutes(c.duration_sec)} мин, на балансе ${charge.value.balance_before} мин`
+          : `баланс ${charge.value.balance_before} → ${charge.value.balance_after} мин`,
+      state: !charge.value ? waiting('billing') : charge.value.status === 'failed' ? 'down' : 'done',
       at: charge.value?.created_at,
     },
     {
@@ -190,7 +197,7 @@ const STATE_LABEL: Record<StepState, string> = {
               </div>
               <div class="flow__title">{{ step.title }}</div>
               <div class="flow__detail">{{ step.detail }}</div>
-              <div v-if="step.topic && step.state === 'done'" class="flow__topic">→ Kafka <code>{{ step.topic }}</code></div>
+              <div v-if="step.topic && (step.state === 'done' || step.state === 'down')" class="flow__topic">→ Kafka <code>{{ step.topic }}</code></div>
             </div>
           </li>
         </ol>

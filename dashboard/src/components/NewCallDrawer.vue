@@ -7,6 +7,7 @@ import { createOrganization, orgName } from '../lib/orgs'
 import { organizations, openCall, refresh, state } from '../lib/store'
 import { toast } from '../lib/toasts'
 import Drawer from './Drawer.vue'
+import SuspendedBanner from './SuspendedBanner.vue'
 
 const initialOrg = state.organizationId || organizations.value[0]?.id || ''
 
@@ -77,6 +78,10 @@ async function submit(): Promise<void> {
   } catch (e) {
     if (e instanceof ApiError && e.status === 422) {
       errors.value = e.errors
+    } else if (e instanceof ApiError && e.status === 423) {
+      // Компенсация саги: агент организации приостановлен, пока баланс не пополнят.
+      state.suspended[form.organization_id] = e.message
+      toast('error', 'Agent suspended', 'Не хватает минут. Пополните баланс (Top up) в панели биллинга.', 8000)
     } else {
       toast('error', 'Звонок не принят', e instanceof Error ? e.message : undefined)
     }
@@ -88,6 +93,7 @@ async function submit(): Promise<void> {
 
 <template>
   <Drawer title="Новый звонок" subtitle="Итог разговора от голосового агента → POST /api/calls" @close="close">
+    <SuspendedBanner v-if="form.organization_id" :organization-id="form.organization_id" />
     <form id="new-call" class="form" @submit.prevent="submit">
       <div class="presets">
         <span class="muted small">Заполнить:</span>

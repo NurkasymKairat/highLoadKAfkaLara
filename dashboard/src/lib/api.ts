@@ -56,6 +56,11 @@ export const api = {
     request<{ data: { call_id: string; event_id: string } }>('call', `/calls/${id}/republish`, { method: 'POST' }),
 
   accounts: (q: Query) => request<ListResponse<Account, AccountsMeta>>('billing', `/accounts${qs(q)}`),
+  topup: (organizationId: string, minutes: number) =>
+    request<{ data: Account }>('billing', '/topups', {
+      method: 'POST',
+      body: JSON.stringify({ organization_id: organizationId, minutes }),
+    }),
   usage: (q: Query) => request<{ data: UsageRecord[] }>('billing', `/usage-records${qs(q)}`),
 
   leads: (q: Query) => request<ListResponse<Lead>>('lead', `/leads${qs(q)}`),
